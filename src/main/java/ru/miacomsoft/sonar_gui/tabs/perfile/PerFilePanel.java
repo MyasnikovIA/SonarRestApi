@@ -26,6 +26,7 @@ public class PerFilePanel extends JPanel implements Reloadable {
     private final GuiContext ctx;
 
     private final JCheckBox masterCheckbox;
+    private final JCheckBox pageCheckbox;
     private final JCheckBox hideProcessedCheckbox;
 
     // Поля фильтрации
@@ -56,18 +57,41 @@ public class PerFilePanel extends JPanel implements Reloadable {
         setBackground(GuiStyle.BG);
 
         // ---------- TOP ----------
-        JPanel topBar = new JPanel(new BorderLayout(8, 0));
+        JPanel topBar = new JPanel();
+        topBar.setLayout(new BoxLayout(topBar, BoxLayout.Y_AXIS));
         topBar.setBackground(GuiStyle.BG2);
         topBar.setBorder(BorderFactory.createEmptyBorder(10, 12, 10, 12));
 
-        JPanel topLeft = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
-        topLeft.setOpaque(false);
+        // --- Строка 1: Заголовок и чекбоксы выделения ---
+        JPanel row1 = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        row1.setOpaque(false);
 
-        masterCheckbox = new JCheckBox();
+        // 1. Сначала инициализируем pageCheckbox (чтобы избежать ошибки в лямбде ниже)
+        pageCheckbox = new JCheckBox("Выделить страницу");
+        pageCheckbox.setOpaque(false);
+        pageCheckbox.setForeground(GuiStyle.TEXT);
+        pageCheckbox.setToolTipText("Выделить все записи на текущей странице (с учетом фильтров)");
+        pageCheckbox.addActionListener(e -> {
+            boolean sel = pageCheckbox.isSelected();
+            for (PerFileCard c : cards) {
+                if (c.isVisible()) {
+                    c.setAllSelected(sel);
+                }
+            }
+            updateBulkButton();
+        });
+
+        // 2. Затем инициализируем masterCheckbox
+        masterCheckbox = new JCheckBox("Выделить всё (глобально)");
         masterCheckbox.setOpaque(false);
-        masterCheckbox.setToolTipText("Выделить всё (все записи по текущим фильтрам)");
+        masterCheckbox.setForeground(GuiStyle.TEXT);
+        masterCheckbox.setToolTipText("Выделить ВСЕ записи на всех страницах (может занять время)");
         masterCheckbox.addActionListener(e -> {
             isAllSelected = masterCheckbox.isSelected();
+
+            pageCheckbox.setEnabled(!isAllSelected);
+            if (isAllSelected) pageCheckbox.setSelected(false);
+
             for (PerFileCard c : cards) c.setGlobalSelectAll(isAllSelected);
 
             if (isAllSelected) {
@@ -78,16 +102,36 @@ public class PerFilePanel extends JPanel implements Reloadable {
                 updateBulkButton();
             }
         });
-        topLeft.add(masterCheckbox);
+
+        row1.add(masterCheckbox);
+        row1.add(pageCheckbox);
 
         headerLabel = new JLabel("Per-File");
         headerLabel.setForeground(GuiStyle.ACCENT);
         headerLabel.setFont(GuiStyle.FONT_TITLE);
-        topLeft.add(headerLabel);
-        topBar.add(topLeft, BorderLayout.WEST);
+        row1.add(headerLabel);
 
-        JPanel topRight = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
-        topRight.setOpaque(false);
+        topBar.add(row1);
+        topBar.add(Box.createVerticalStrut(8));
+
+        // --- Строка 2: Фильтры и кнопки ---
+        JPanel row2 = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        row2.setOpaque(false);
+
+        row2.add(UiHelpers.dimLabel("Правило:"));
+        ruleFilterField.setPreferredSize(new Dimension(120, 26));
+        ruleFilterField.setToolTipText("Фильтр по правилу (rule)...");
+        row2.add(ruleFilterField);
+
+        row2.add(UiHelpers.dimLabel("Сообщение:"));
+        msgFilterField.setPreferredSize(new Dimension(160, 26));
+        msgFilterField.setToolTipText("Фильтр по тексту сообщения...");
+        row2.add(msgFilterField);
+
+        row2.add(UiHelpers.dimLabel("Статус:"));
+        statusFilterCombo.setPreferredSize(new Dimension(130, 26));
+        statusFilterCombo.setToolTipText("Фильтр по статусу");
+        row2.add(statusFilterCombo);
 
         hideProcessedCheckbox = new JCheckBox("Скрыть обработанные");
         hideProcessedCheckbox.setOpaque(false);
@@ -97,27 +141,14 @@ public class PerFilePanel extends JPanel implements Reloadable {
             ctx.setHideProcessed(hideProcessedCheckbox.isSelected());
             reload();
         });
-        topRight.add(hideProcessedCheckbox);
-
-        // Добавляем новые поля фильтрации
-        ruleFilterField.setPreferredSize(new Dimension(150, 26));
-        ruleFilterField.setToolTipText("Фильтр по правилу (rule)...");
-        topRight.add(ruleFilterField);
-
-        msgFilterField.setPreferredSize(new Dimension(200, 26));
-        msgFilterField.setToolTipText("Фильтр по тексту сообщения...");
-        topRight.add(msgFilterField);
-
-        statusFilterCombo.setPreferredSize(new Dimension(120, 26));
-        statusFilterCombo.setToolTipText("Фильтр по статусу");
-        topRight.add(statusFilterCombo);
+        row2.add(hideProcessedCheckbox);
 
         bulkButton = UiHelpers.primaryButton("Действия с выбранными (0)");
         bulkButton.setVisible(false);
         bulkButton.addActionListener(e -> openBulkDialog());
-        topRight.add(bulkButton);
+        row2.add(bulkButton);
 
-        topBar.add(topRight, BorderLayout.EAST);
+        topBar.add(row2);
         add(topBar, BorderLayout.NORTH);
 
         // ---------- CARDS ----------
@@ -169,6 +200,8 @@ public class PerFilePanel extends JPanel implements Reloadable {
     @Override
     public void reload() {
         masterCheckbox.setSelected(false);
+        pageCheckbox.setSelected(false);
+        pageCheckbox.setEnabled(true);
         isAllSelected = false;
         cancelAllSelectFetch();
         allSelectedIssues = null;
@@ -202,7 +235,12 @@ public class PerFilePanel extends JPanel implements Reloadable {
         } else {
             for (IssueService.FileGroup group : result.files()) {
                 PerFileCard card = new PerFileCard(group, new PerFileCard.Delegate() {
-                    @Override public void onSelectionChanged() { updateBulkButton(); }
+                    @Override public void onSelectionChanged() {
+                        if (pageCheckbox.isSelected()) {
+                            pageCheckbox.setSelected(false);
+                        }
+                        updateBulkButton();
+                    }
                     @Override public void onIssueDoubleClick(IssueService.IssueDto issue) {
                         openIssueDialog(issue);
                     }
@@ -248,12 +286,15 @@ public class PerFilePanel extends JPanel implements Reloadable {
         allSelectedIssues = null;
         updateBulkButton();
 
+        Object selectedStatusObj = statusFilterCombo.getSelectedItem();
+        final String statusParam = (selectedStatusObj == null) ? "ALL" : selectedStatusObj.toString();
+
         allSelectWorker = new SwingWorker<>() {
             @Override protected List<IssueService.IssueDto> doInBackground() throws Exception {
                 IssueService service = new IssueService(ctx);
                 List<IssueService.IssueDto> all = service.fetchAllIssues(
                         ctx.getProject(), ctx.getSeverity(), ctx.getQuality(),
-                        ctx.isHideProcessed(), "ALL", null);
+                        ctx.isHideProcessed(), statusParam, null);
                 return all;
             }
 
@@ -261,7 +302,7 @@ public class PerFilePanel extends JPanel implements Reloadable {
                 if (isCancelled() || !isAllSelected) return;
                 try {
                     allSelectedIssues = get();
-                    applyFilters(); // Применяем текстовые фильтры к глобально загруженным данным
+                    applyFilters();
                     updateBulkButton();
                 } catch (Exception e) {
                     UiHelpers.showToast(PerFilePanel.this, "Ошибка подсчёта: " + e.getMessage(), true);
@@ -282,7 +323,6 @@ public class PerFilePanel extends JPanel implements Reloadable {
 
     private List<IssueService.IssueDto> collectSelected() {
         if (isAllSelected) {
-            // Если выбрано всё, фильтруем список по текущим введенным фильтрам
             if (allSelectedIssues == null) return new ArrayList<>();
 
             String r = ruleFilterField.getText().trim().toLowerCase();
@@ -336,20 +376,13 @@ public class PerFilePanel extends JPanel implements Reloadable {
         String m = msgFilterField.getText().trim();
         String s = (String) statusFilterCombo.getSelectedItem();
 
-        int visibleCards = 0;
         for (PerFileCard card : cards) {
-            boolean matches = card.applyFilter(r, m, s);
-            if (matches) visibleCards++;
+            card.applyFilter(r, m, s);
         }
 
         cardsContainer.revalidate();
         cardsContainer.repaint();
-
-        if (isAllSelected) {
-            updateBulkButton(); // Пересчитываем количество для кнопки "Действия со всеми"
-        } else {
-            updateBulkButton();
-        }
+        updateBulkButton();
     }
 
     private void openIssueDialog(IssueService.IssueDto issue) {
@@ -379,16 +412,21 @@ public class PerFilePanel extends JPanel implements Reloadable {
 
         menu.addSeparator();
 
-        menu.add(menuItem("Выделить всё", () -> {
-            masterCheckbox.setSelected(true);
-            isAllSelected = true;
-            for (PerFileCard c : cards) c.setGlobalSelectAll(true);
-            triggerAllSelectFetch();
+        menu.add(menuItem("Выделить всё на странице", () -> {
+            pageCheckbox.setSelected(true);
+            for (PerFileCard c : cards) {
+                if (c.isVisible()) c.setAllSelected(true);
+            }
+            updateBulkButton();
         }));
         menu.add(menuItem("Снять выделение", () -> {
+            pageCheckbox.setSelected(false);
             masterCheckbox.setSelected(false);
             isAllSelected = false;
-            for (PerFileCard c : cards) c.setGlobalSelectAll(false);
+            for (PerFileCard c : cards) {
+                c.setAllSelected(false);
+                c.setGlobalSelectAll(false);
+            }
             cancelAllSelectFetch();
             allSelectedIssues = null;
             updateBulkButton();

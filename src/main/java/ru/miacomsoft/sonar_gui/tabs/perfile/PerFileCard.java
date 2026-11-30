@@ -14,7 +14,6 @@ import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.regex.Pattern;
 
 public class PerFileCard extends JPanel {
 
@@ -37,6 +36,7 @@ public class PerFileCard extends JPanel {
     private final JTable table;
     private final PerFileTableModel tableModel;
     private final TableRowSorter<PerFileTableModel> sorter;
+    private JScrollPane scrollPane;
     private boolean globalAll = false;
 
     public PerFileCard(IssueService.FileGroup group, Delegate delegate) {
@@ -89,6 +89,19 @@ public class PerFileCard extends JPanel {
             table.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
             table.getColumnModel().getColumn(i).setMaxWidth(widths[i]);
         }
+
+        // Прокрутка колесиком мыши: перенаправляем событие на внешнюю панель
+        table.addMouseWheelListener(e -> {
+            Container parent = SwingUtilities.getAncestorOfClass(JScrollPane.class, table);
+            if (parent instanceof JScrollPane) {
+                Container outerParent = SwingUtilities.getAncestorOfClass(JScrollPane.class, parent);
+                if (outerParent instanceof JScrollPane) {
+                    JScrollBar bar = ((JScrollPane) outerParent).getVerticalScrollBar();
+                    int amount = e.getUnitsToScroll() * bar.getUnitIncrement();
+                    bar.setValue(bar.getValue() + amount);
+                }
+            }
+        });
 
         // 0: Checkbox
         table.getColumnModel().getColumn(0).setCellRenderer(new DefaultTableCellRenderer() {
@@ -178,27 +191,37 @@ public class PerFileCard extends JPanel {
             @Override public void mouseReleased(MouseEvent e) { handlePopup(e); }
         });
 
-        JScrollPane scroll = new JScrollPane(table);
-        scroll.setBorder(BorderFactory.createEmptyBorder());
-        scroll.getViewport().setBackground(GuiStyle.BG2);
-        scroll.setVerticalScrollBarPolicy(ScrollPaneConstants.VERTICAL_SCROLLBAR_NEVER);
-        scroll.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
-        scroll.getVerticalScrollBar().setUnitIncrement(16);
+        scrollPane = new JScrollPane(table);
+        scrollPane.setBorder(BorderFactory.createEmptyBorder());
+        scrollPane.getViewport().setBackground(GuiStyle.BG2);
+        scrollPane.setVerticalScrollBarPolicy(ScrollPaneConstants.VERTICAL_SCROLLBAR_NEVER);
+        scrollPane.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
+
+        add(scrollPane, BorderLayout.CENTER);
+
+        updateCardHeight();
+    }
+
+    private void updateCardHeight() {
+        int visibleRows = table.getRowCount();
+        if (visibleRows == 0) return;
 
         int tableHeaderH = table.getTableHeader().getPreferredSize().height;
         if (tableHeaderH <= 0) tableHeaderH = 25;
-        int contentH = rows.size() * ROW_HEIGHT + 2;
+
+        int contentH = visibleRows * ROW_HEIGHT + 2;
         int scrollH = tableHeaderH + contentH;
         int cardH = CARD_HEADER_HEIGHT + scrollH + CARD_BORDERS;
 
-        scroll.setPreferredSize(new Dimension(0, scrollH));
-        scroll.setMaximumSize(new Dimension(Integer.MAX_VALUE, scrollH));
-        scroll.setMinimumSize(new Dimension(0, scrollH));
-
-        add(scroll, BorderLayout.CENTER);
+        scrollPane.setPreferredSize(new Dimension(0, scrollH));
+        scrollPane.setMaximumSize(new Dimension(Integer.MAX_VALUE, scrollH));
+        scrollPane.setMinimumSize(new Dimension(0, scrollH));
 
         setPreferredSize(new Dimension(0, cardH));
         setMaximumSize(new Dimension(Integer.MAX_VALUE, cardH));
+
+        revalidate();
+        repaint();
     }
 
     public boolean applyFilter(String ruleText, String msgText, String statusText) {
@@ -224,6 +247,11 @@ public class PerFileCard extends JPanel {
 
         boolean hasVisible = sorter.getViewRowCount() > 0;
         setVisible(hasVisible);
+
+        if (hasVisible) {
+            updateCardHeight();
+        }
+
         return hasVisible;
     }
 
@@ -263,7 +291,7 @@ public class PerFileCard extends JPanel {
 
     public List<IssueService.IssueDto> getSelectedIssues() {
         List<IssueService.IssueDto> out = new ArrayList<>();
-        for (int i = 0; i < table.getRowCount(); i++) { // Итерируемся только по видимым строкам
+        for (int i = 0; i < table.getRowCount(); i++) {
             int modelRow = table.convertRowIndexToModel(i);
             PerFileRowModel r = rows.get(modelRow);
             if (globalAll || r.selected) {

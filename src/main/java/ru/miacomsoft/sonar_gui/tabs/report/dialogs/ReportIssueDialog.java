@@ -1,5 +1,7 @@
 package ru.miacomsoft.sonar_gui.tabs.report.dialogs;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
 import ru.miacomsoft.sonar_gui.backend.ollama.OllamaResponse;
 import ru.miacomsoft.sonar_gui.common.GuiContext;
 import ru.miacomsoft.sonar_gui.common.GuiStyle;
@@ -41,7 +43,6 @@ public class ReportIssueDialog extends JDialog {
     private final JComboBox<String> statusCombo;
     private final JTextArea commentArea = new JTextArea(4, 40);
 
-    // Компоненты для работы с тегами (две панели)
     private final JList<String> selectedList = new JList<>();
     private final DefaultListModel<String> selectedListModel = new DefaultListModel<>();
     private final JTextField selectedSearchField = UiHelpers.darkField("");
@@ -124,7 +125,7 @@ public class ReportIssueDialog extends JDialog {
         fields.add(statusRow);
         fields.add(Box.createVerticalStrut(4));
 
-        // КНОПКИ ДЕЙСТВИЙ (На отдельной строке, чтобы не скрывались)
+        // КНОПКИ ДЕЙСТВИЙ
         JPanel actionRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         actionRow.setOpaque(false);
 
@@ -285,6 +286,30 @@ public class ReportIssueDialog extends JDialog {
                             : String.join("\n", sr.snippet()));
                     snippetArea.setCaretPosition(0);
 
+                    // НОВОЕ: Загрузка последнего комментария
+                    JSONArray comments = sr.issue().optJSONArray("comments");
+                    if (comments != null && comments.length() > 0) {
+                        JSONObject latest = null;
+                        String maxDate = "";
+                        for (int i = 0; i < comments.length(); i++) {
+                            JSONObject c = comments.getJSONObject(i);
+                            String date = c.optString("createdAt", "");
+                            if (latest == null || date.compareTo(maxDate) > 0) {
+                                latest = c;
+                                maxDate = date;
+                            }
+                        }
+                        if (latest != null) {
+                            String text = latest.optString("markdown", "");
+                            if (text.isEmpty()) {
+                                text = latest.optString("htmlText", "");
+                                // Простая очистка от HTML-тегов, если markdown отсутствует
+                                text = text.replaceAll("<[^>]+>", "");
+                            }
+                            commentArea.setText(text);
+                        }
+                    }
+
                     availableTags.clear();
                     availableTags.addAll(tags);
                     for (String t : issue.tags()) {
@@ -296,6 +321,53 @@ public class ReportIssueDialog extends JDialog {
                 }
             }
         }.execute();
+    }
+
+    private void addCustomTags() {
+        String text = newTagField.getText().trim();
+        if (text.isEmpty()) return;
+        for (String t : text.split("[,;\\s]+")) {
+            String clean = t.trim();
+            if (!clean.isEmpty()) {
+                if (!availableTags.contains(clean)) availableTags.add(clean);
+                selectedTags.add(clean);
+            }
+        }
+        newTagField.setText("");
+        updateLists();
+    }
+
+    private void moveToSelected() {
+        List<String> toMove = availableList.getSelectedValuesList();
+        if (toMove.isEmpty()) return;
+        selectedTags.addAll(toMove);
+        updateLists();
+    }
+
+    private void moveToAvailable() {
+        List<String> toMove = selectedList.getSelectedValuesList();
+        if (toMove.isEmpty()) return;
+        selectedTags.removeAll(toMove);
+        updateLists();
+    }
+
+    private void updateLists() {
+        String selFilter = selectedSearchField.getText().trim().toLowerCase();
+        String availFilter = availableSearchField.getText().trim().toLowerCase();
+
+        selectedListModel.clear();
+        for (String t : selectedTags) {
+            if (selFilter.isEmpty() || t.toLowerCase().contains(selFilter)) {
+                selectedListModel.addElement(t);
+            }
+        }
+
+        availableListModel.clear();
+        for (String t : availableTags) {
+            if (!selectedTags.contains(t) && (availFilter.isEmpty() || t.toLowerCase().contains(availFilter))) {
+                availableListModel.addElement(t);
+            }
+        }
     }
 
     private void generatePromptToClipboard(JButton btn) {
@@ -343,53 +415,6 @@ public class ReportIssueDialog extends JDialog {
                 }
             }
         }.execute();
-    }
-
-    private void moveToSelected() {
-        List<String> toMove = availableList.getSelectedValuesList();
-        if (toMove.isEmpty()) return;
-        selectedTags.addAll(toMove);
-        updateLists();
-    }
-
-    private void moveToAvailable() {
-        List<String> toMove = selectedList.getSelectedValuesList();
-        if (toMove.isEmpty()) return;
-        selectedTags.removeAll(toMove);
-        updateLists();
-    }
-
-    private void addCustomTags() {
-        String text = newTagField.getText().trim();
-        if (text.isEmpty()) return;
-        for (String t : text.split("[,;\\s]+")) {
-            String clean = t.trim();
-            if (!clean.isEmpty()) {
-                if (!availableTags.contains(clean)) availableTags.add(clean);
-                selectedTags.add(clean);
-            }
-        }
-        newTagField.setText("");
-        updateLists();
-    }
-
-    private void updateLists() {
-        String selFilter = selectedSearchField.getText().trim().toLowerCase();
-        String availFilter = availableSearchField.getText().trim().toLowerCase();
-
-        selectedListModel.clear();
-        for (String t : selectedTags) {
-            if (selFilter.isEmpty() || t.toLowerCase().contains(selFilter)) {
-                selectedListModel.addElement(t);
-            }
-        }
-
-        availableListModel.clear();
-        for (String t : availableTags) {
-            if (!selectedTags.contains(t) && (availFilter.isEmpty() || t.toLowerCase().contains(availFilter))) {
-                availableListModel.addElement(t);
-            }
-        }
     }
 
     private void runAiResolve() {

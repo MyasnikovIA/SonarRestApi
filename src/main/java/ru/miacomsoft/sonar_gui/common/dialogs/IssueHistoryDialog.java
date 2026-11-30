@@ -2,6 +2,7 @@ package ru.miacomsoft.sonar_gui.common.dialogs;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import ru.miacomsoft.sonar_gui.backend.Issue;
 import ru.miacomsoft.sonar_gui.backend.SonarIssuesApi;
 import ru.miacomsoft.sonar_gui.common.GuiContext;
 import ru.miacomsoft.sonar_gui.common.GuiStyle;
@@ -13,7 +14,9 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
+import java.util.List;
 import java.util.TimeZone;
 
 public class IssueHistoryDialog extends JDialog {
@@ -73,8 +76,14 @@ public class IssueHistoryDialog extends JDialog {
         new SwingWorker<String, Void>() {
             @Override protected String doInBackground() throws Exception {
                 SonarIssuesApi api = ctx.state().newApi(ctx.getProject());
+
+                // 1. Загружаем историю изменений (логи)
                 JSONArray changelog = api.fetchChangelog(issueKey);
-                return formatChangelog(changelog);
+
+                // 2. Загружаем саму ошибку, чтобы достать комментарии
+                Issue issue = api.fetchIssue(issueKey);
+
+                return formatHistory(changelog, issue);
             }
 
             @Override protected void done() {
@@ -91,18 +100,55 @@ public class IssueHistoryDialog extends JDialog {
         }.execute();
     }
 
-    private String formatChangelog(JSONArray changelog) {
-        if (changelog == null || changelog.length() == 0) {
+    private String formatHistory(JSONArray changelog, Issue issue) {
+        if ((changelog == null || changelog.length() == 0) &&
+                (issue == null || issue.comments.isEmpty())) {
             return "История изменений пуста.";
         }
 
+        // 1. Собираем все события в один список
+        List<JSONObject> entries = new ArrayList<>();
+
+        // Добавляем изменения из changelog
+        if (changelog != null) {
+            for (int i = 0; i < changelog.length(); i++) {
+                entries.add(changelog.getJSONObject(i));
+            }
+        }
+
+        // Добавляем комментарии как синтетические события changelog
+        if (issue != null && issue.comments != null) {
+            for (Issue.Comment c : issue.comments) {
+                JSONObject commentEntry = new JSONObject();
+                commentEntry.put("creationDate", c.createdAt);
+                commentEntry.put("userName", c.login != null ? c.login : "Неизвестно");
+
+                JSONArray diffs = new JSONArray();
+                JSONObject diff = new JSONObject();
+                diff.put("key", "comment");
+                diff.put("oldValue", "");
+                diff.put("newValue", c.markdown != null && !c.markdown.isEmpty() ? c.markdown : c.htmlText);
+                diffs.put(diff);
+
+                commentEntry.put("diffs", diffs);
+                entries.add(commentEntry);
+            }
+        }
+
+        // 2. Сортируем по дате в обратном порядке (сначала новые)
+        entries.sort((o1, o2) -> {
+            String d1 = o1.optString("creationDate");
+            String d2 = o2.optString("creationDate");
+            return d2.compareTo(d1);
+        });
+
+        // 3. Формируем текстовый вывод
         StringBuilder sb = new StringBuilder();
         SimpleDateFormat inputFormat = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ");
         SimpleDateFormat outputFormat = new SimpleDateFormat("dd.MM.yyyy HH:mm:ss");
         outputFormat.setTimeZone(TimeZone.getDefault());
 
-        for (int i = 0; i < changelog.length(); i++) {
-            JSONObject entry = changelog.getJSONObject(i);
+        for (JSONObject entry : entries) {
             String dateStr = entry.optString("creationDate");
             String formattedDate = dateStr;
             try {
@@ -130,10 +176,9 @@ public class IssueHistoryDialog extends JDialog {
                         case "resolution" -> sb.append("  • Резолюция: ").append(oldVal.isEmpty() ? "(нет)" : oldVal).append(" -> ").append(newVal.isEmpty() ? "(нет)" : newVal).append("\n");
                         case "severity" -> sb.append("  • Критичность: ").append(oldVal).append(" -> ").append(newVal).append("\n");
                         case "comment" -> {
+                            // Если oldVal пустой, значит это новый комментарий
                             if (oldVal.isEmpty()) {
                                 sb.append("  • Добавлен комментарий:\n    ").append(newVal.replace("\n", "\n    ")).append("\n");
-                            } else if (newVal.isEmpty()) {
-                                sb.append("  • Удален комментарий:\n    ").append(oldVal.replace("\n", "\n    ")).append("\n");
                             } else {
                                 sb.append("  • Изменен комментарий:\n    [Было]: ").append(oldVal.replace("\n", "\n             ")).append("\n    [Стало]: ").append(newVal.replace("\n", "\n              ")).append("\n");
                             }

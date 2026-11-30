@@ -8,6 +8,7 @@ import ru.miacomsoft.sonar_gui.common.services.IssueService;
 import ru.miacomsoft.sonar_gui.common.services.MarkService;
 import ru.miacomsoft.sonar_gui.tabs.perfile.dialogs.PerFileBulkDialog;
 import ru.miacomsoft.sonar_gui.tabs.perfile.dialogs.PerFileIssueDialog;
+import ru.miacomsoft.sonar_gui.tabs.perfile.dialogs.PerFileMassAiDialog;
 import ru.miacomsoft.sonar_gui.tabs.perfile.dialogs.PerFilePromptDialog;
 import ru.miacomsoft.sonar_gui.tabs.perfile.dialogs.PerFileTagsDialog;
 
@@ -36,6 +37,7 @@ public class PerFilePanel extends JPanel implements Reloadable {
             new String[]{"ALL", "OPEN", "CONFIRMED", "ACCEPTED", "FALSE_POSITIVE", "FIXED", "WONTFIX"}, "ALL");
 
     private final JButton bulkButton;
+    private final JButton massAiBtn; // Кнопка массовой ИИ обработки
     private final JPanel cardsContainer;
     private final JLabel headerLabel;
     private final JButton prevBtn;
@@ -66,7 +68,6 @@ public class PerFilePanel extends JPanel implements Reloadable {
         JPanel row1 = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         row1.setOpaque(false);
 
-        // 1. Сначала инициализируем pageCheckbox (чтобы избежать ошибки в лямбде ниже)
         pageCheckbox = new JCheckBox("Выделить страницу");
         pageCheckbox.setOpaque(false);
         pageCheckbox.setForeground(GuiStyle.TEXT);
@@ -81,7 +82,6 @@ public class PerFilePanel extends JPanel implements Reloadable {
             updateBulkButton();
         });
 
-        // 2. Затем инициализируем masterCheckbox
         masterCheckbox = new JCheckBox("Выделить всё (глобально)");
         masterCheckbox.setOpaque(false);
         masterCheckbox.setForeground(GuiStyle.TEXT);
@@ -143,10 +143,16 @@ public class PerFilePanel extends JPanel implements Reloadable {
         });
         row2.add(hideProcessedCheckbox);
 
-        bulkButton = UiHelpers.primaryButton("Действия с выбранными (0)");
+        bulkButton = UiHelpers.secondaryButton("Действия (0)");
         bulkButton.setVisible(false);
         bulkButton.addActionListener(e -> openBulkDialog());
         row2.add(bulkButton);
+
+        // НОВАЯ КНОПКА: Массовая ИИ-обработка
+        massAiBtn = UiHelpers.primaryButton("🤖 ИИ Обработка (0)");
+        massAiBtn.setVisible(false);
+        massAiBtn.addActionListener(e -> openMassAiDialog());
+        row2.add(massAiBtn);
 
         topBar.add(row2);
         add(topBar, BorderLayout.NORTH);
@@ -306,8 +312,8 @@ public class PerFilePanel extends JPanel implements Reloadable {
                     updateBulkButton();
                 } catch (Exception e) {
                     UiHelpers.showToast(PerFilePanel.this, "Ошибка подсчёта: " + e.getMessage(), true);
-                    bulkButton.setText("Ошибка подсчёта");
-                    bulkButton.setEnabled(false);
+                    massAiBtn.setText("Ошибка подсчёта");
+                    massAiBtn.setEnabled(false);
                 }
             }
         };
@@ -351,23 +357,39 @@ public class PerFilePanel extends JPanel implements Reloadable {
 
     private void updateBulkButton() {
         if (isAllSelected) {
-            bulkButton.setVisible(true);
             if (allSelectWorker != null && !allSelectWorker.isDone()) {
-                bulkButton.setText("Подсчёт всех записей...");
+                bulkButton.setVisible(true);
+                bulkButton.setText("Подсчёт записей...");
                 bulkButton.setEnabled(false);
+
+                massAiBtn.setVisible(false);
             } else if (allSelectedIssues != null) {
                 int count = collectSelected().size();
-                bulkButton.setText("Действия со всеми (" + count + ")");
-                bulkButton.setEnabled(count > 0);
+
+                bulkButton.setVisible(count > 0);
+                bulkButton.setText("Действия (" + count + ")");
+                bulkButton.setEnabled(true);
+
+                massAiBtn.setVisible(count > 0);
+                massAiBtn.setText("🤖 ИИ Обработка (" + count + ")");
+                massAiBtn.setEnabled(true);
             } else {
-                bulkButton.setText("Подсчёт всех записей...");
+                bulkButton.setVisible(true);
+                bulkButton.setText("Подсчёт записей...");
                 bulkButton.setEnabled(false);
+
+                massAiBtn.setVisible(false);
             }
         } else {
             int n = collectSelected().size();
+
             bulkButton.setVisible(n > 0);
             bulkButton.setEnabled(true);
-            bulkButton.setText("Действия с выбранными (" + n + ")");
+            bulkButton.setText("Действия (" + n + ")");
+
+            massAiBtn.setVisible(n > 0);
+            massAiBtn.setEnabled(true);
+            massAiBtn.setText("🤖 ИИ Обработка (" + n + ")");
         }
     }
 
@@ -396,6 +418,16 @@ public class PerFilePanel extends JPanel implements Reloadable {
             return;
         }
         new PerFileBulkDialog(ctx, sel, this::reload).setVisible(true);
+    }
+
+    private void openMassAiDialog() {
+        List<IssueService.IssueDto> sel = collectSelected();
+        if (sel.isEmpty()) {
+            UiHelpers.showToast(this, "Нет данных для обработки", true);
+            return;
+        }
+        // Открываем новое окно массовой ИИ-обработки
+        new PerFileMassAiDialog(ctx, sel, this::reload).setVisible(true);
     }
 
     private void showContextMenu(MouseEvent e, IssueService.IssueDto issue,
@@ -439,6 +471,8 @@ public class PerFilePanel extends JPanel implements Reloadable {
             menu.addSeparator();
             menu.add(menuItem("Добавить комментарий (" + selected.size() + ")",
                     () -> new PerFileBulkDialog(ctx, selected, this::reload).setVisible(true)));
+            menu.add(menuItem("🤖 Массовая ИИ обработка (" + selected.size() + ")",
+                    () -> new PerFileMassAiDialog(ctx, selected, this::reload).setVisible(true)));
         }
         if (hasMarked) {
             menu.addSeparator();

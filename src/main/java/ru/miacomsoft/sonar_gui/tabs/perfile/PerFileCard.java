@@ -90,7 +90,7 @@ public class PerFileCard extends JPanel {
             table.getColumnModel().getColumn(i).setMaxWidth(widths[i]);
         }
 
-        // Прокрутка колесиком мыши: перенаправляем событие на внешнюю панель
+        // Прокрутка колесиком мыши
         table.addMouseWheelListener(e -> {
             Container parent = SwingUtilities.getAncestorOfClass(JScrollPane.class, table);
             if (parent instanceof JScrollPane) {
@@ -171,11 +171,11 @@ public class PerFileCard extends JPanel {
         table.addMouseListener(new MouseAdapter() {
             @Override public void mouseClicked(MouseEvent e) {
                 int viewRow = table.rowAtPoint(e.getPoint());
-                int col = table.columnAtPoint(e.getPoint());
                 if (viewRow < 0) return;
                 int row = table.convertRowIndexToModel(viewRow);
 
-                if (e.getClickCount() == 1 && col == 0 && !globalAll) {
+                // ЛЕВЫЙ КЛИК В ЛЮБОМ МЕСТЕ СТРОКИ переключает галочку
+                if (e.getClickCount() == 1 && SwingUtilities.isLeftMouseButton(e) && !globalAll) {
                     PerFileRowModel r = rows.get(row);
                     r.selected = !r.selected;
                     tableModel.fireTableCellUpdated(row, 0);
@@ -183,7 +183,8 @@ public class PerFileCard extends JPanel {
                     if (delegate != null) delegate.onSelectionChanged();
                     return;
                 }
-                if (e.getClickCount() == 2) {
+                // Двойной клик открывает детали
+                if (e.getClickCount() == 2 && SwingUtilities.isLeftMouseButton(e)) {
                     if (delegate != null) delegate.onIssueDoubleClick(rows.get(row).issue);
                 }
             }

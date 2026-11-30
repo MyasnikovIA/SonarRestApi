@@ -132,10 +132,12 @@ public class ReportFileCard extends JPanel {
 
         table.addMouseListener(new MouseAdapter() {
             @Override public void mouseClicked(MouseEvent e) {
-                int row = table.rowAtPoint(e.getPoint());
-                int col = table.columnAtPoint(e.getPoint());
-                if (row < 0) return;
-                if (e.getClickCount() == 1 && col == 0 && !globalAll) {
+                int viewRow = table.rowAtPoint(e.getPoint());
+                if (viewRow < 0) return;
+                int row = table.convertRowIndexToModel(viewRow);
+
+                // Переключение по клику в любом месте строки
+                if (e.getClickCount() == 1 && SwingUtilities.isLeftMouseButton(e) && !globalAll) {
                     ReportRowModel r = rows.get(row);
                     r.selected = !r.selected;
                     tableModel.fireTableCellUpdated(row, 0);
@@ -143,7 +145,8 @@ public class ReportFileCard extends JPanel {
                     if (delegate != null) delegate.onSelectionChanged();
                     return;
                 }
-                if (e.getClickCount() == 2) {
+                // Двойной клик для открытия
+                if (e.getClickCount() == 2 && SwingUtilities.isLeftMouseButton(e)) {
                     if (delegate != null) delegate.onIssueDoubleClick(rows.get(row).issue);
                 }
             }

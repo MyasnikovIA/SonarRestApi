@@ -15,6 +15,8 @@ import javax.swing.*;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import java.awt.*;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -39,7 +41,10 @@ public class PerFileMassAiDialog extends JDialog {
 
     private int currentIndex = 0;
     private State currentState = State.IDLE;
-    private boolean isFinished = false; // Флаг завершения
+    private boolean isFinished = false;
+    private boolean forceStop = false;
+
+    private SwingWorker<?, ?> activeWorker = null;
     private Runnable lastFailedAction = null;
 
     // --- UI Компоненты ---
@@ -78,6 +83,13 @@ public class PerFileMassAiDialog extends JDialog {
         this.aiService = new AiResolveService(ctx);
 
         setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
+        addWindowListener(new WindowAdapter() {
+            @Override
+            public void windowClosing(WindowEvent e) {
+                stopProcess();
+            }
+        });
+
         setSize(1000, 850);
         setLocationRelativeTo(getOwner());
 
@@ -128,7 +140,7 @@ public class PerFileMassAiDialog extends JDialog {
         JPanel topRow2 = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         topRow2.setOpaque(false);
 
-        retryBtn = UiHelpers.dangerButton("🔄 Повторить действие");
+        retryBtn = UiHelpers.secondaryButton("🔄 Повторить действие");
         retryBtn.setVisible(false);
         retryBtn.addActionListener(e -> {
             if (lastFailedAction != null) {
@@ -138,16 +150,6 @@ public class PerFileMassAiDialog extends JDialog {
             }
         });
         topRow2.add(retryBtn);
-
-        JButton stopBtn = UiHelpers.secondaryButton("⏹ Остановить процесс");
-        stopBtn.addActionListener(e -> {
-            if (UiHelpers.confirm(this, "Остановить массовую обработку?")) {
-                currentState = State.DONE;
-                dispose();
-                if (onDone != null) onDone.run();
-            }
-        });
-        topRow2.add(stopBtn);
 
         topPanel.add(topRow2, BorderLayout.SOUTH);
 
@@ -257,20 +259,36 @@ public class PerFileMassAiDialog extends JDialog {
         center.add(fields, BorderLayout.CENTER);
         root.add(center, BorderLayout.CENTER);
 
-        // ================= FOOTER =================
-        JPanel footer = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        // ================= FOOTER (Нижняя панель) =================
+        JPanel footer = new JPanel(new BorderLayout()); // Изменено на BorderLayout
         footer.setOpaque(false);
+
+        // Левая часть футера (Кнопка остановки)
+        JPanel footerLeft = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        footerLeft.setOpaque(false);
+
+        JButton stopBtn = UiHelpers.dangerButton("⏹ Остановить процесс");
+        stopBtn.addActionListener(e -> stopProcess());
+        footerLeft.add(stopBtn);
+
+        footer.add(footerLeft, BorderLayout.WEST);
+
+        // Правая часть футера (Кнопка применения)
+        JPanel footerRight = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        footerRight.setOpaque(false);
 
         applyNextBtn = UiHelpers.primaryButton("Применить и перейти к следующей");
         applyNextBtn.setEnabled(false);
         applyNextBtn.addActionListener(e -> {
             if (isFinished) {
-                dispose(); // Если работа окончена, кнопка работает как "Закрыть"
+                dispose();
             } else {
                 applyCurrentAndNext();
             }
         });
-        footer.add(applyNextBtn);
+        footerRight.add(applyNextBtn);
+
+        footer.add(footerRight, BorderLayout.EAST);
 
         root.add(footer, BorderLayout.SOUTH);
 
@@ -285,6 +303,26 @@ public class PerFileMassAiDialog extends JDialog {
         SwingUtilities.invokeLater(this::loadNextIssue);
     }
 
+    private void stopProcess() {
+        if (isFinished) {
+            dispose();
+            return;
+        }
+        if (!UiHelpers.confirm(this, "Вы уверены, что хотите прервать массовую обработку?\nТекущая ошибка не будет сохранена.")) {
+            return;
+        }
+
+        forceStop = true;
+        currentState = State.DONE;
+
+        if (activeWorker != null && !activeWorker.isDone()) {
+            activeWorker.cancel(true);
+        }
+
+        dispose();
+        if (onDone != null) onDone.run();
+    }
+
     private void updateState(State state, String message) {
         this.currentState = state;
         globalStatusLabel.setText(message);
@@ -293,8 +331,9 @@ public class PerFileMassAiDialog extends JDialog {
     }
 
     private void loadNextIssue() {
+        if (forceStop) return;
+
         if (currentIndex >= issues.size()) {
-            // === ЛОГИКА ЗАВЕРШЕНИЯ ===
             isFinished = true;
             updateState(State.DONE, "Все ошибки успешно обработаны!");
 
@@ -321,16 +360,20 @@ public class PerFileMassAiDialog extends JDialog {
         selectedTags.addAll(issue.tags());
         snippetArea.setText("Загрузка...");
 
-        new SwingWorker<Object[], Void>() {
+        activeWorker = new SwingWorker<Object[], Void>() {
             @Override protected Object[] doInBackground() throws Exception {
+                if (isCancelled() || forceStop) return null;
                 SnippetService ss = new SnippetService(ctx);
                 SnippetService.SnippetResult sr = ss.fetchSnippet(ctx.getProject(), issue.key());
                 List<String> tags = new TagsService(ctx).fetchTags(ctx.getProject());
                 return new Object[]{sr, tags};
             }
             @Override protected void done() {
+                if (isCancelled() || forceStop) return;
                 try {
                     Object[] r = get();
+                    if (r == null) return;
+
                     SnippetService.SnippetResult sr = (SnippetService.SnippetResult) r[0];
                     @SuppressWarnings("unchecked")
                     List<String> tags = (List<String>) r[1];
@@ -350,28 +393,36 @@ public class PerFileMassAiDialog extends JDialog {
 
                     askAi();
                 } catch (Exception e) {
-                    // ИСПРАВЛЕНИЕ 1: Замена ссылки на метод лямбда-выражением
-                    handleError("Ошибка загрузки данных: " + e.getMessage(), () -> loadNextIssue());
+                    if (!forceStop && !isCancelled()) {
+                        handleError("Ошибка загрузки данных: " + e.getMessage(), () -> loadNextIssue());
+                    }
                 }
             }
-        }.execute();
+        };
+        activeWorker.execute();
     }
 
     private void askAi() {
+        if (forceStop) return;
+
         updateState(State.ASKING_AI, "Запрос к Ollama для " + issues.get(currentIndex).key() + "...");
         applyNextBtn.setEnabled(false);
 
         IssueService.IssueDto issue = issues.get(currentIndex);
         String status = getSelectedStatus();
 
-        new SwingWorker<OllamaResponse, Void>() {
+        activeWorker = new SwingWorker<OllamaResponse, Void>() {
             @Override protected OllamaResponse doInBackground() throws Exception {
+                if (isCancelled() || forceStop) return null;
                 AiResolveService.ResolveResult result = aiService.ask("status-comment", issue.key(), status, status);
                 return result.parsed();
             }
             @Override protected void done() {
+                if (isCancelled() || forceStop) return;
                 try {
                     OllamaResponse p = get();
+                    if (p == null) return;
+
                     if (p.status != null && !p.status.isBlank()) {
                         statusCombo.setSelectedItem(mapStatusToLabel(p.status));
                     }
@@ -388,7 +439,6 @@ public class PerFileMassAiDialog extends JDialog {
                         updateLists();
                     }
 
-                    // ИСПРАВЛЕНИЕ 2: Явное указание внешнего класса для State
                     updateState(PerFileMassAiDialog.State.WAITING_USER, "Ответ получен. Ожидание подтверждения...");
 
                     if (autoModeCheckbox.isSelected()) {
@@ -397,15 +447,19 @@ public class PerFileMassAiDialog extends JDialog {
                         applyNextBtn.setEnabled(true);
                     }
                 } catch (Exception e) {
-                    Throwable cause = e.getCause() != null ? e.getCause() : e;
-                    // ИСПРАВЛЕНИЕ 1: Замена ссылки на метод лямбда-выражением
-                    handleError("Ошибка ИИ: " + cause.getMessage(), () -> askAi());
+                    if (!forceStop && !isCancelled()) {
+                        Throwable cause = e.getCause() != null ? e.getCause() : e;
+                        handleError("Ошибка ИИ: " + cause.getMessage(), () -> askAi());
+                    }
                 }
             }
-        }.execute();
+        };
+        activeWorker.execute();
     }
 
     private void applyCurrentAndNext() {
+        if (forceStop) return;
+
         applyNextBtn.setEnabled(false);
         updateState(State.APPLYING, "Применение изменений...");
 
@@ -415,8 +469,9 @@ public class PerFileMassAiDialog extends JDialog {
         String[] tags = selectedTags.toArray(new String[0]);
         boolean tagsChanged = !sameTags(issue.tags(), selectedTags);
 
-        new SwingWorker<Void, Void>() {
+        activeWorker = new SwingWorker<Void, Void>() {
             @Override protected Void doInBackground() throws Exception {
+                if (isCancelled() || forceStop) return null;
                 new MarkService(ctx).markOne(ctx.getProject(), issue.key(), status, comment);
                 if (tagsChanged) {
                     new SetTagsService(ctx).setTags(ctx.getProject(), issue.key(), tags);
@@ -424,23 +479,25 @@ public class PerFileMassAiDialog extends JDialog {
                 return null;
             }
             @Override protected void done() {
+                if (isCancelled() || forceStop) return;
                 try {
                     get();
                     currentIndex++;
 
                     if (pauseCheckbox.isSelected()) {
-                        // ИСПРАВЛЕНИЕ 2: Явное указание внешнего класса для State
                         updateState(PerFileMassAiDialog.State.PAUSED, "Пауза. Снимите галочку для продолжения.");
                     } else {
                         loadNextIssue();
                     }
                 } catch (Exception e) {
-                    Throwable cause = e.getCause() != null ? e.getCause() : e;
-                    // ИСПРАВЛЕНИЕ 1: Замена ссылки на метод лямбда-выражением
-                    handleError("Ошибка применения: " + cause.getMessage(), () -> applyCurrentAndNext());
+                    if (!forceStop && !isCancelled()) {
+                        Throwable cause = e.getCause() != null ? e.getCause() : e;
+                        handleError("Ошибка применения: " + cause.getMessage(), () -> applyCurrentAndNext());
+                    }
                 }
             }
-        }.execute();
+        };
+        activeWorker.execute();
     }
 
     private void handleError(String errorMsg, Runnable retryAction) {

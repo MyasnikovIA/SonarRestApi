@@ -1,5 +1,6 @@
 package ru.miacomsoft.sonar_gui.tabs.perfile.dialogs;
 
+import ru.miacomsoft.sonar_gui.backend.ollama.OllamaClient;
 import ru.miacomsoft.sonar_gui.backend.ollama.OllamaResponse;
 import ru.miacomsoft.sonar_gui.common.GuiContext;
 import ru.miacomsoft.sonar_gui.common.GuiStyle;
@@ -259,11 +260,10 @@ public class PerFileMassAiDialog extends JDialog {
         center.add(fields, BorderLayout.CENTER);
         root.add(center, BorderLayout.CENTER);
 
-        // ================= FOOTER (Нижняя панель) =================
-        JPanel footer = new JPanel(new BorderLayout()); // Изменено на BorderLayout
+        // ================= FOOTER =================
+        JPanel footer = new JPanel(new BorderLayout());
         footer.setOpaque(false);
 
-        // Левая часть футера (Кнопка остановки)
         JPanel footerLeft = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         footerLeft.setOpaque(false);
 
@@ -273,7 +273,6 @@ public class PerFileMassAiDialog extends JDialog {
 
         footer.add(footerLeft, BorderLayout.WEST);
 
-        // Правая часть футера (Кнопка применения)
         JPanel footerRight = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
         footerRight.setOpaque(false);
 
@@ -414,8 +413,29 @@ public class PerFileMassAiDialog extends JDialog {
         activeWorker = new SwingWorker<OllamaResponse, Void>() {
             @Override protected OllamaResponse doInBackground() throws Exception {
                 if (isCancelled() || forceStop) return null;
-                AiResolveService.ResolveResult result = aiService.ask("status-comment", issue.key(), status, status);
-                return result.parsed();
+
+                // 1. Генерируем базовый промпт (используя текущий статус)
+                String prompt = aiService.buildPrompt("status-comment", issue.key(), status, status);
+                if (prompt == null) prompt = "";
+
+                // 2. Принудительно скачиваем полный исходный код файла
+                String fullSource = "";
+                try {
+                    fullSource = ctx.state().newApi(ctx.getProject()).fetchFullSource(ctx.getProject() + ":" + issue.component());
+                } catch (Exception ignored) {}
+
+                // 3. Добавляем исходник в конец, если его там еще нет
+                if (fullSource != null && !fullSource.isEmpty()) {
+                    if (!prompt.contains(fullSource.trim())) {
+                        prompt += "\n\n### Полный исходный код файла для контекста:\n```\n" + fullSource + "\n```\n";
+                    }
+                }
+
+                // 4. Отправляем напрямую в Ollama
+                OllamaClient client = new OllamaClient(ctx.ollamaConfig());
+                String raw = client.chat(prompt);
+
+                return OllamaResponse.parse(raw);
             }
             @Override protected void done() {
                 if (isCancelled() || forceStop) return;

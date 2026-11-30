@@ -174,7 +174,6 @@ public class PerFileCard extends JPanel {
                 if (viewRow < 0) return;
                 int row = table.convertRowIndexToModel(viewRow);
 
-                // ЛЕВЫЙ КЛИК В ЛЮБОМ МЕСТЕ СТРОКИ переключает галочку
                 if (e.getClickCount() == 1 && SwingUtilities.isLeftMouseButton(e) && !globalAll) {
                     PerFileRowModel r = rows.get(row);
                     r.selected = !r.selected;
@@ -183,7 +182,6 @@ public class PerFileCard extends JPanel {
                     if (delegate != null) delegate.onSelectionChanged();
                     return;
                 }
-                // Двойной клик открывает детали
                 if (e.getClickCount() == 2 && SwingUtilities.isLeftMouseButton(e)) {
                     if (delegate != null) delegate.onIssueDoubleClick(rows.get(row).issue);
                 }
@@ -225,7 +223,8 @@ public class PerFileCard extends JPanel {
         repaint();
     }
 
-    public boolean applyFilter(String ruleText, String msgText, String statusText) {
+    // ДОБАВЛЕН ПАРАМЕТР hideProcessed
+    public boolean applyFilter(String ruleText, String msgText, String statusText, boolean hideProcessed) {
         String r = ruleText == null ? "" : ruleText.trim().toLowerCase();
         String m = msgText == null ? "" : msgText.trim().toLowerCase();
         String s = statusText == null ? "ALL" : statusText.trim();
@@ -235,6 +234,9 @@ public class PerFileCard extends JPanel {
             public boolean include(Entry<? extends PerFileTableModel, ? extends Integer> entry) {
                 PerFileRowModel row = rows.get(entry.getIdentifier());
                 IssueService.IssueDto it = row.issue;
+
+                // НОВОЕ: Клиентская фильтрация обработанных
+                if (hideProcessed && it.isProcessed()) return false;
 
                 if (!r.isEmpty() && !it.rule().toLowerCase().contains(r)) return false;
                 if (!m.isEmpty() && !it.message().toLowerCase().contains(m)) return false;

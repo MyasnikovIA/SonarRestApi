@@ -397,9 +397,11 @@ public class PerFilePanel extends JPanel implements Reloadable {
         String r = ruleFilterField.getText().trim();
         String m = msgFilterField.getText().trim();
         String s = (String) statusFilterCombo.getSelectedItem();
+        boolean hideProc = hideProcessedCheckbox.isSelected(); // Получаем состояние галочки
 
         for (PerFileCard card : cards) {
-            card.applyFilter(r, m, s);
+            // Передаем hideProc в карточку
+            card.applyFilter(r, m, s, hideProc);
         }
 
         cardsContainer.revalidate();

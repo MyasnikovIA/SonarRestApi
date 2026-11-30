@@ -119,16 +119,25 @@ public class IssueHistoryDialog extends JDialog {
                 for (int j = 0; j < diffs.length(); j++) {
                     JSONObject diff = diffs.getJSONObject(j);
                     String key = diff.optString("key");
-                    String oldVal = diff.optString("oldValue", "");
-                    String newVal = diff.optString("newValue", "");
+                    String oldVal = diff.optString("oldValue", "").trim();
+                    String newVal = diff.optString("newValue", "").trim();
 
                     switch (key) {
                         case "status" -> sb.append("  • Статус: ").append(oldVal).append(" -> ").append(newVal).append("\n");
+                        case "issueStatus" -> sb.append("  • Статус MQR: ").append(oldVal).append(" -> ").append(newVal).append("\n");
                         case "tags" -> sb.append("  • Теги: ").append(oldVal.isEmpty() ? "(нет)" : oldVal).append(" -> ").append(newVal.isEmpty() ? "(нет)" : newVal).append("\n");
-                        case "comment" -> sb.append("  • Комментарий: ").append(newVal).append("\n");
                         case "assignee" -> sb.append("  • Исполнитель: ").append(oldVal).append(" -> ").append(newVal).append("\n");
-                        case "resolution" -> sb.append("  • Резолюция: ").append(oldVal).append(" -> ").append(newVal).append("\n");
+                        case "resolution" -> sb.append("  • Резолюция: ").append(oldVal.isEmpty() ? "(нет)" : oldVal).append(" -> ").append(newVal.isEmpty() ? "(нет)" : newVal).append("\n");
                         case "severity" -> sb.append("  • Критичность: ").append(oldVal).append(" -> ").append(newVal).append("\n");
+                        case "comment" -> {
+                            if (oldVal.isEmpty()) {
+                                sb.append("  • Добавлен комментарий:\n    ").append(newVal.replace("\n", "\n    ")).append("\n");
+                            } else if (newVal.isEmpty()) {
+                                sb.append("  • Удален комментарий:\n    ").append(oldVal.replace("\n", "\n    ")).append("\n");
+                            } else {
+                                sb.append("  • Изменен комментарий:\n    [Было]: ").append(oldVal.replace("\n", "\n             ")).append("\n    [Стало]: ").append(newVal.replace("\n", "\n              ")).append("\n");
+                            }
+                        }
                         default -> {
                             if (!newVal.isEmpty()) {
                                 sb.append("  • ").append(key).append(": ").append(oldVal.isEmpty() ? "" : oldVal + " -> ").append(newVal).append("\n");

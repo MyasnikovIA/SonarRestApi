@@ -16,6 +16,7 @@ import javax.swing.*;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import java.awt.*;
+import java.awt.datatransfer.StringSelection;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -40,7 +41,7 @@ public class ReportIssueDialog extends JDialog {
     private final JComboBox<String> statusCombo;
     private final JTextArea commentArea = new JTextArea(4, 40);
 
-    // Новые компоненты для работы с тегами (две панели)
+    // Компоненты для работы с тегами (две панели)
     private final JList<String> selectedList = new JList<>();
     private final DefaultListModel<String> selectedListModel = new DefaultListModel<>();
     private final JTextField selectedSearchField = UiHelpers.darkField("");
@@ -113,23 +114,34 @@ public class ReportIssueDialog extends JDialog {
         fields.setLayout(new BoxLayout(fields, BoxLayout.Y_AXIS));
         fields.setOpaque(false);
 
-        // СТАТУСЫ
+        // СТАТУС
         JPanel statusRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         statusRow.setOpaque(false);
         statusRow.add(UiHelpers.dimLabel("Статус перехода:"));
         statusCombo = UiHelpers.darkCombo(STATUS_LABELS, mapStatusToLabel(issue.status()));
         statusCombo.setPreferredSize(new Dimension(250, 26));
         statusRow.add(statusCombo);
+        fields.add(statusRow);
+        fields.add(Box.createVerticalStrut(4));
+
+        // КНОПКИ ДЕЙСТВИЙ (На отдельной строке, чтобы не скрывались)
+        JPanel actionRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        actionRow.setOpaque(false);
 
         aiBtn = UiHelpers.secondaryButton("🤖 Получить резолюцию ИИ");
         aiBtn.addActionListener(e -> runAiResolve());
-        statusRow.add(aiBtn);
+        actionRow.add(aiBtn);
+
+        JButton genPromptBtn = UiHelpers.secondaryButton("📋 Сгенерировать промпт");
+        genPromptBtn.setToolTipText("Скопировать готовый промпт с полным кодом файла в буфер обмена");
+        genPromptBtn.addActionListener(e -> generatePromptToClipboard(genPromptBtn));
+        actionRow.add(genPromptBtn);
 
         JButton historyBtn = UiHelpers.secondaryButton("🕒 История изменений");
         historyBtn.addActionListener(e -> new IssueHistoryDialog(ctx, issue.key()).setVisible(true));
-        statusRow.add(historyBtn);
+        actionRow.add(historyBtn);
 
-        fields.add(statusRow);
+        fields.add(actionRow);
         fields.add(Box.createVerticalStrut(8));
 
         // КОММЕНТАРИЙ
@@ -146,7 +158,7 @@ public class ReportIssueDialog extends JDialog {
 
         fields.add(Box.createVerticalStrut(8));
 
-        // ================= НОВЫЙ БЛОК ТЕГОВ =================
+        // ================= БЛОК ТЕГОВ =================
         JPanel tagsContainer = new JPanel(new BorderLayout(0, 4));
         tagsContainer.setOpaque(false);
         tagsContainer.setBorder(BorderFactory.createTitledBorder(
@@ -165,7 +177,7 @@ public class ReportIssueDialog extends JDialog {
 
         selectedList.setModel(selectedListModel);
         selectedList.setBackground(GuiStyle.BG2);
-        selectedList.setForeground(GuiStyle.ACCENT); // Выделяем цветом
+        selectedList.setForeground(GuiStyle.ACCENT);
         selectedList.setFont(GuiStyle.FONT_MONO);
         JScrollPane leftScroll = new JScrollPane(selectedList);
         leftScroll.setBorder(BorderFactory.createLineBorder(GuiStyle.BORDER));
@@ -180,13 +192,13 @@ public class ReportIssueDialog extends JDialog {
         gbcMid.gridx = 0; gbcMid.gridy = 0;
         gbcMid.insets = new Insets(4, 0, 4, 0);
 
-        JButton btnAdd = UiHelpers.primaryButton("<-");
+        JButton btnAdd = UiHelpers.primaryButton("<<");
         btnAdd.setToolTipText("Добавить выбранные теги");
         btnAdd.addActionListener(e -> moveToSelected());
         middlePanel.add(btnAdd, gbcMid);
 
         gbcMid.gridy = 1;
-        JButton btnRemove = UiHelpers.dangerButton("->");
+        JButton btnRemove = UiHelpers.dangerButton(">>");
         btnRemove.setToolTipText("Убрать выбранные теги");
         btnRemove.addActionListener(e -> moveToAvailable());
         middlePanel.add(btnRemove, gbcMid);
@@ -208,7 +220,7 @@ public class ReportIssueDialog extends JDialog {
         rightScroll.getViewport().setBackground(GuiStyle.BG2);
         rightPanel.add(rightScroll, BorderLayout.CENTER);
 
-        // Добавление кастомного тега (внизу правой панели)
+        // Добавление кастомного тега
         JPanel addTagPanel = new JPanel(new BorderLayout(4, 0));
         addTagPanel.setOpaque(false);
         newTagField.setToolTipText("Новый тег (через запятую)");
@@ -286,6 +298,53 @@ public class ReportIssueDialog extends JDialog {
         }.execute();
     }
 
+    private void generatePromptToClipboard(JButton btn) {
+        String status = getSelectedStatus();
+        String statusLabel = status;
+
+        btn.setEnabled(false);
+        String originalText = btn.getText();
+        btn.setText("⏳ Генерация...");
+
+        new SwingWorker<String, Void>() {
+            @Override protected String doInBackground() throws Exception {
+                String prompt = aiService.buildPrompt("status-comment", issue.key(), status, statusLabel);
+                if (prompt == null) prompt = "";
+
+                String fullSource = "";
+                try {
+                    fullSource = ctx.state().newApi(ctx.getProject()).fetchFullSource(ctx.getProject() + ":" + issue.component());
+                } catch (Exception ignored) {}
+
+                if (fullSource != null && !fullSource.isEmpty()) {
+                    if (!prompt.contains(fullSource.trim())) {
+                        prompt += "\n\n### Полный исходный код файла для контекста:\n```\n" + fullSource + "\n```\n";
+                    }
+                }
+                return prompt;
+            }
+
+            @Override protected void done() {
+                btn.setEnabled(true);
+                btn.setText(originalText);
+                try {
+                    String prompt = get();
+                    if (prompt == null || prompt.isBlank()) {
+                        UiHelpers.showError(ReportIssueDialog.this, "Не удалось сгенерировать промпт.");
+                        return;
+                    }
+                    Toolkit.getDefaultToolkit().getSystemClipboard()
+                            .setContents(new StringSelection(prompt), null);
+
+                    UiHelpers.showToast(ReportIssueDialog.this, "Промпт скопирован в буфер обмена", false);
+                } catch (Exception ex) {
+                    Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+                    UiHelpers.showError(ReportIssueDialog.this, "Ошибка при генерации: " + cause.getMessage());
+                }
+            }
+        }.execute();
+    }
+
     private void moveToSelected() {
         List<String> toMove = availableList.getSelectedValuesList();
         if (toMove.isEmpty()) return;
@@ -318,7 +377,6 @@ public class ReportIssueDialog extends JDialog {
         String selFilter = selectedSearchField.getText().trim().toLowerCase();
         String availFilter = availableSearchField.getText().trim().toLowerCase();
 
-        // Обновляем левый список (Выбранные)
         selectedListModel.clear();
         for (String t : selectedTags) {
             if (selFilter.isEmpty() || t.toLowerCase().contains(selFilter)) {
@@ -326,7 +384,6 @@ public class ReportIssueDialog extends JDialog {
             }
         }
 
-        // Обновляем правый список (Доступные)
         availableListModel.clear();
         for (String t : availableTags) {
             if (!selectedTags.contains(t) && (availFilter.isEmpty() || t.toLowerCase().contains(availFilter))) {

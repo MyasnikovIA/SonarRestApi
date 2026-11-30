@@ -67,7 +67,7 @@ public class PerFileIssueDialog extends JDialog {
         selectedTags.addAll(issue.tags());
 
         setDefaultCloseOperation(DISPOSE_ON_CLOSE);
-        setSize(960, 800); // Сделали окно чуть шире для двух панелей
+        setSize(960, 800);
         setLocationRelativeTo(getOwner());
 
         JPanel root = new JPanel(new BorderLayout(10, 10));
@@ -114,29 +114,34 @@ public class PerFileIssueDialog extends JDialog {
         fields.setLayout(new BoxLayout(fields, BoxLayout.Y_AXIS));
         fields.setOpaque(false);
 
-        // СТАТУСЫ И КНОПКИ ДЕЙСТВИЙ
+        // СТАТУС
         JPanel statusRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         statusRow.setOpaque(false);
         statusRow.add(UiHelpers.dimLabel("Статус перехода:"));
         statusCombo = UiHelpers.darkCombo(STATUS_LABELS, mapStatusToLabel(issue.status()));
         statusCombo.setPreferredSize(new Dimension(250, 26));
         statusRow.add(statusCombo);
+        fields.add(statusRow);
+        fields.add(Box.createVerticalStrut(4));
+
+        // КНОПКИ ДЕЙСТВИЙ (Вынесены на отдельную строку, чтобы не скрывались)
+        JPanel actionRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        actionRow.setOpaque(false);
 
         aiBtn = UiHelpers.secondaryButton("🤖 Получить резолюцию ИИ");
         aiBtn.addActionListener(e -> runAiResolve());
-        statusRow.add(aiBtn);
+        actionRow.add(aiBtn);
 
-        // НОВАЯ КНОПКА ГЕНЕРАЦИИ ПРОМПТА
         JButton genPromptBtn = UiHelpers.secondaryButton("📋 Сгенерировать промпт");
         genPromptBtn.setToolTipText("Скопировать готовый промпт с полным кодом файла в буфер обмена");
         genPromptBtn.addActionListener(e -> generatePromptToClipboard(genPromptBtn));
-        statusRow.add(genPromptBtn);
+        actionRow.add(genPromptBtn);
 
         JButton historyBtn = UiHelpers.secondaryButton("🕒 История изменений");
         historyBtn.addActionListener(e -> new IssueHistoryDialog(ctx, issue.key()).setVisible(true));
-        statusRow.add(historyBtn);
+        actionRow.add(historyBtn);
 
-        fields.add(statusRow);
+        fields.add(actionRow);
         fields.add(Box.createVerticalStrut(8));
 
         // КОММЕНТАРИЙ
@@ -337,7 +342,6 @@ public class PerFileIssueDialog extends JDialog {
                         UiHelpers.showError(PerFileIssueDialog.this, "Не удалось сгенерировать промпт.");
                         return;
                     }
-                    // Копируем в буфер обмена
                     Toolkit.getDefaultToolkit().getSystemClipboard()
                             .setContents(new StringSelection(prompt), null);
 

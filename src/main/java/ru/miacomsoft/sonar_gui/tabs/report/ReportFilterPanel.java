@@ -30,6 +30,7 @@ import java.util.prefs.Preferences;
 public class ReportFilterPanel extends JPanel implements Reloadable {
 
     private static final String NO_TAGS_KEY = "__NO_TAGS__";
+    private static final String NOT_REQUIRE_FIX = "not-require-fix";
     private static final Preferences PREFS = Preferences.userNodeForPackage(ReportFilterPanel.class);
     private static final String LAST_DIR_KEY = "last_report12_dir";
 
@@ -42,7 +43,7 @@ public class ReportFilterPanel extends JPanel implements Reloadable {
     private final MultiSelectDropdown excludedTagsDropdown;
     private final MultiSelectDropdown rulesDropdown;
     private final JTextField textField;
-    private final JCheckBox hideProcessedCheckbox; // НОВОЕ ПОЛЕ
+    private final JCheckBox hideProcessedCheckbox;
     private final JButton exportBtn;
     private final JLabel headerLabel;
 
@@ -86,12 +87,14 @@ public class ReportFilterPanel extends JPanel implements Reloadable {
 
         sevDropdown = new MultiSelectDropdown("Критичность (SEV)", this::noop);
         sevDropdown.setItems(Arrays.asList("BLOCKER", "HIGH", "MEDIUM", "LOW", "INFO", "ALL"));
-        sevDropdown.setSelected(ctx.getSeverity() != null ? ctx.getSeverity() : "ALL");
+        // ИЗМЕНЕНО: по умолчанию выбраны BLOCKER и HIGH (согласно ТЗ)
+        sevDropdown.setSelected("BLOCKER", "HIGH");
         sevDropdown.setPreferredSize(new Dimension(180, 26));
         row2.add(sevDropdown);
 
         qualDropdown = new MultiSelectDropdown("Качество (QUAL)", this::noop);
-        qualDropdown.setItems(Arrays.asList("SECURITY", "RELIABILITY", "MAINTAINABILITY", "SECURITY_HOTSPOT", "ALL"));
+        qualDropdown.setItems(Arrays.asList("SECURITY", "RELIABILITY", "MAINTAINABILITY",
+                "SECURITY_HOTSPOT", "ALL"));
         qualDropdown.setSelected(ctx.getQuality() != null ? ctx.getQuality() : "ALL");
         qualDropdown.setPreferredSize(new Dimension(180, 26));
         row2.add(qualDropdown);
@@ -113,7 +116,6 @@ public class ReportFilterPanel extends JPanel implements Reloadable {
         textField.setToolTipText("Фильтр по ключу/файлу/сообщению");
         row2.add(textField);
 
-        // ДОБАВЛЕН ЧЕКБОКС "СКРЫТЬ ОБРАБОТАННЫЕ"
         hideProcessedCheckbox = new JCheckBox("Скрыть обработанные");
         hideProcessedCheckbox.setOpaque(false);
         hideProcessedCheckbox.setForeground(GuiStyle.TEXT);
@@ -148,10 +150,27 @@ public class ReportFilterPanel extends JPanel implements Reloadable {
             @Override protected void done() {
                 try {
                     List<String> tags = get();
-                    List<String> tagItems = new ArrayList<>(tags);
-                    tagItems.add(0, NO_TAGS_KEY);
-                    tagsDropdown.setItems(tagItems);
-                    excludedTagsDropdown.setItems(tagItems);
+
+                    // ИЗМЕНЕНО: формируем список тегов с фиксированным порядком:
+                    // 1) not-require-fix
+                    // 2) __NO_TAGS__
+                    // 3) остальные теги
+                    List<String> orderedTags = new ArrayList<>(tags);
+                    orderedTags.remove(NOT_REQUIRE_FIX);
+                    orderedTags.remove(NO_TAGS_KEY);
+                    orderedTags.add(0, NOT_REQUIRE_FIX);
+                    orderedTags.add(1, NO_TAGS_KEY);
+
+                    tagsDropdown.setItems(orderedTags);
+
+                    // Тот же порядок для фильтра "Исключить"
+                    List<String> excludedItems = new ArrayList<>(tags);
+                    excludedItems.remove(NOT_REQUIRE_FIX);
+                    excludedItems.remove(NO_TAGS_KEY);
+                    excludedItems.add(0, NOT_REQUIRE_FIX);
+                    excludedItems.add(1, NO_TAGS_KEY);
+                    excludedTagsDropdown.setItems(excludedItems);
+
                 } catch (Exception ignored) {}
             }
         }.execute();
@@ -176,7 +195,8 @@ public class ReportFilterPanel extends JPanel implements Reloadable {
     }
 
     private void startExport(ReportExportType type) {
-        if (type == ReportExportType.MULTI_PROJECT_SUMMARY || type == ReportExportType.QUAL_TEAM_PROJECT_HTML) {
+        if (type == ReportExportType.MULTI_PROJECT_SUMMARY
+                || type == ReportExportType.QUAL_TEAM_PROJECT_HTML) {
             new MultiProjectSelectDialog(ctx, result -> {
                 if (result.projects() == null || result.projects().isEmpty()) {
                     UiHelpers.showToast(this, "Не выбрано ни одного проекта", true);
@@ -184,9 +204,12 @@ public class ReportFilterPanel extends JPanel implements Reloadable {
                 }
 
                 if (result.createJira()) {
-                    checkJiraAndProceed(result.createJira(), () -> proceedWithExport(type, result));
+                    checkJiraAndProceed(
+                            () -> proceedWithExport(type, result, true),
+                            () -> proceedWithExport(type, result, false)
+                    );
                 } else {
-                    proceedWithExport(type, result);
+                    proceedWithExport(type, result, false);
                 }
             }).setVisible(true);
             return;
@@ -201,10 +224,23 @@ public class ReportFilterPanel extends JPanel implements Reloadable {
         new ReportExportDialog(ctx, type, null, filter).setVisible(true);
     }
 
-    private void proceedWithExport(ReportExportType type, MultiProjectSelectDialog.Result result) {
+    private void proceedWithExport(ReportExportType type,
+                                   MultiProjectSelectDialog.Result result,
+                                   boolean createJira) {
         ReportExportService.BaseFilter filter = buildBaseFilter();
         filter.selectedProjects = result.projects();
-        filter.createJiraTasks = result.createJira();
+        filter.createJiraTasks = createJira;
+
+        System.out.println("[ReportFilterPanel] Экспорт " + type
+                + " · проектов=" + filter.selectedProjects.size()
+                + " · Jira=" + (createJira ? "да" : "нет")
+                + " · sev=" + filter.severity
+                + " · qual=" + filter.quality
+                + " · hideProcessed=" + filter.hideProcessed
+                + " · tags=" + filter.tags.size()
+                + " · excludedTags=" + filter.excludedTags.size()
+                + " · rules=" + filter.rules.size()
+                + " · filterText='" + filter.filterText + "'");
 
         if (type == ReportExportType.MULTI_PROJECT_SUMMARY) {
             JFileChooser chooser = new JFileChooser();
@@ -258,12 +294,7 @@ public class ReportFilterPanel extends JPanel implements Reloadable {
         }
     }
 
-    private void checkJiraAndProceed(boolean createJira, Runnable onSuccess) {
-        if (!createJira) {
-            onSuccess.run();
-            return;
-        }
-
+    private void checkJiraAndProceed(Runnable onSuccess, Runnable onSkip) {
         exportBtn.setEnabled(false);
         UiHelpers.showToast(this, "Проверка подключения к Jira...", false);
 
@@ -281,15 +312,15 @@ public class ReportFilterPanel extends JPanel implements Reloadable {
                 exportBtn.setEnabled(true);
                 try {
                     get();
-                    checkEpicAndProceed(onSuccess);
+                    checkEpicAndProceed(onSuccess, onSkip);
                 } catch (Exception e) {
                     SwingUtilities.invokeLater(() -> {
                         JiraHeaderDialog dialog = new JiraHeaderDialog(ctx);
                         dialog.setVisible(true);
                         if (dialog.isSavedAndValid()) {
-                            checkEpicAndProceed(onSuccess);
+                            checkEpicAndProceed(onSuccess, onSkip);
                         } else {
-                            UiHelpers.showToast(ReportFilterPanel.this, "Создание задач в Jira отменено из-за отсутствия авторизации", true);
+                            askContinueWithoutJira(onSkip);
                         }
                     });
                 }
@@ -297,7 +328,7 @@ public class ReportFilterPanel extends JPanel implements Reloadable {
         }.execute();
     }
 
-    private void checkEpicAndProceed(Runnable onSuccess) {
+    private void checkEpicAndProceed(Runnable onSuccess, Runnable onSkip) {
         JiraConfig jcfg = JiraConfig.getInstance();
         boolean missingEpics = false;
 
@@ -317,7 +348,7 @@ public class ReportFilterPanel extends JPanel implements Reloadable {
                     "Эпик по умолчанию", JOptionPane.QUESTION_MESSAGE);
 
             if (epic == null || epic.isBlank()) {
-                UiHelpers.showToast(this, "Эпик по умолчанию не указан. Действие отменено.", true);
+                askContinueWithoutJira(onSkip);
                 return;
             }
 
@@ -335,6 +366,7 @@ public class ReportFilterPanel extends JPanel implements Reloadable {
                 UiHelpers.showToast(this, "Эпик по умолчанию сохранен: " + epic.trim(), false);
             } catch (Exception ex) {
                 UiHelpers.showError(this, "Ошибка сохранения эпика: " + ex.getMessage());
+                askContinueWithoutJira(onSkip);
                 return;
             }
         }
@@ -342,12 +374,27 @@ public class ReportFilterPanel extends JPanel implements Reloadable {
         onSuccess.run();
     }
 
+    private void askContinueWithoutJira(Runnable onSkip) {
+        int r = JOptionPane.showConfirmDialog(this,
+                "Создание задач в Jira отменено.\n\n" +
+                        "Продолжить построение отчёта БЕЗ создания задач Jira?\n" +
+                        "(HTML-файл со сводкой будет сформирован как обычно)",
+                "Продолжить без Jira?",
+                JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
+
+        if (r == JOptionPane.YES_OPTION) {
+            onSkip.run();
+        } else {
+            UiHelpers.showToast(this, "Экспорт отменён", false);
+        }
+    }
+
     private ReportExportService.BaseFilter buildBaseFilter() {
         ReportExportService.BaseFilter filter = new ReportExportService.BaseFilter();
         filter.project        = ctx.getProject();
         filter.severity       = sevDropdown.getSelectedCsv();
         filter.quality        = qualDropdown.getSelectedCsv();
-        filter.hideProcessed  = hideProcessedCheckbox.isSelected(); // БЕРЕМ ИЗ ЧЕКБОКСА
+        filter.hideProcessed  = hideProcessedCheckbox.isSelected();
         filter.tags           = tagsDropdown.getSelected();
         filter.excludedTags   = excludedTagsDropdown.getSelected();
         filter.rules          = rulesDropdown.getSelected();

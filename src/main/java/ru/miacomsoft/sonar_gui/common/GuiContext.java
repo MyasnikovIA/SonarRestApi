@@ -30,7 +30,8 @@ public class GuiContext {
     private String project        = "";
     private String severity       = "MEDIUM";
     private String quality        = "MAINTAINABILITY";
-    private boolean hideProcessed = true;
+    // ИЗМЕНЕНО: по умолчанию "Скрыть обработанные" ВЫКЛЮЧЕН
+    private boolean hideProcessed = false;
 
     private final List<Consumer<GuiContext>> projectListeners = new ArrayList<>();
     private final List<Consumer<GuiContext>> filtersListeners = new ArrayList<>();

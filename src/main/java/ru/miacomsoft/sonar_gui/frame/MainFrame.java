@@ -4,9 +4,9 @@ import ru.miacomsoft.sonar_gui.common.GuiContext;
 import ru.miacomsoft.sonar_gui.common.GuiStyle;
 import ru.miacomsoft.sonar_gui.common.Reloadable;
 import ru.miacomsoft.sonar_gui.common.UiHelpers;
+import ru.miacomsoft.sonar_gui.common.VersionUtil;
 import ru.miacomsoft.sonar_gui.tabs.perfile.PerFilePanel;
 import ru.miacomsoft.sonar_gui.tabs.report.ReportFilterPanel;
-import ru.miacomsoft.sonar_gui.tabs.report.ReportPanel;
 
 import javax.swing.*;
 import java.awt.*;
@@ -19,11 +19,12 @@ public class MainFrame extends JFrame {
     private final JLabel statusBarText;
 
     private final PerFilePanel perFilePanel;
-    private final ReportPanel reportPanel;
     private final ReportFilterPanel reportFilterPanel;
+    // ReportPanel (вкладка «Отчет (Jira/MD/TXT)») удалён
 
     public MainFrame(GuiContext ctx) {
-        super("Sonar GUI — Web Interface Clone");
+        // Заголовок с версией и датой сборки
+        super("Sonar GUI — Web Interface Clone" + VersionUtil.getTitleSuffix());
         this.ctx = ctx;
 
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
@@ -46,11 +47,10 @@ public class MainFrame extends JFrame {
         tabs.setFont(GuiStyle.FONT_BOLD);
 
         perFilePanel = new PerFilePanel(ctx);
-        reportPanel = new ReportPanel(ctx);
         reportFilterPanel = new ReportFilterPanel(ctx);
+        // reportPanel больше не создаётся
 
         tabs.addTab("  Отчет по файлам (Per-File)  ", perFilePanel);
-        tabs.addTab("  Отчет (Jira/MD/TXT)  ",       reportPanel);
         tabs.addTab("  Выгрузка отчетов  ",          reportFilterPanel);
 
         add(tabs, BorderLayout.CENTER);
@@ -100,10 +100,6 @@ public class MainFrame extends JFrame {
         return item;
     }
 
-    /**
-     * Единое окно настроек: SonarQube / Jira / CSV / Ollama / Промпты.
-     * После сохранения перезагружает активную вкладку.
-     */
     private void openSettings() {
         new SettingsDialog(ctx, () -> {
             setStatusText("Настройки применены");
@@ -131,7 +127,10 @@ public class MainFrame extends JFrame {
 
     private void showAbout() {
         JOptionPane.showMessageDialog(this,
-                "Sonar GUI 1.0\nАвтономный клиент SonarQube.\n"
+                "Sonar GUI\n"
+                        + "Версия: " + VersionUtil.getVersion() + "\n"
+                        + "Собрано: " + VersionUtil.getBuildDate() + "\n\n"
+                        + "Автономный клиент SonarQube.\n"
                         + "session: " + ctx.sessionFile() + "\n"
                         + "prompts: " + ctx.promptsDir(),
                 "О программе", JOptionPane.INFORMATION_MESSAGE);

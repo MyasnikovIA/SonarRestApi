@@ -44,7 +44,7 @@ public class SettingsDialog extends JDialog {
     private final JTextField jiraProjectField   = UiHelpers.darkField("");
     private final JTextField jiraTeamField      = UiHelpers.darkField("");
     private final JTextField jiraAssigneeField  = UiHelpers.darkField("");
-    private final JTextField jiraDefaultEpicField = UiHelpers.darkField(""); // НОВОЕ ПОЛЕ
+    private final JTextField jiraDefaultEpicField = UiHelpers.darkField("");
     private final JLabel     jiraStatusLbl      = UiHelpers.dimLabel("не загружено");
     private final JLabel     jiraSessionFileLbl = UiHelpers.dimLabel("session.txt");
 
@@ -224,7 +224,6 @@ public class SettingsDialog extends JDialog {
         bottom.add(Box.createVerticalStrut(6));
         bottom.add(row("jira.assignee", jiraAssigneeField));
         bottom.add(Box.createVerticalStrut(6));
-        // ДОБАВЛЕНО ПОЛЕ ЭПИКА ПО УМОЛЧАНИЮ
         bottom.add(row("jira.epic.default (Эпик по умолчанию)", jiraDefaultEpicField));
         bottom.add(Box.createVerticalStrut(10));
 
@@ -375,8 +374,8 @@ public class SettingsDialog extends JDialog {
             try {
                 Path target = Path.of("team_mapping.csv").toAbsolutePath();
                 Files.copy(chooser.getSelectedFile().toPath(), target, StandardCopyOption.REPLACE_EXISTING);
-                teamCsvStatusLbl.setText("✓ Загружен");
-                teamCsvStatusLbl.setForeground(GuiStyle.OK);
+                // ИЗМЕНЕНО: подсчет строк и отображение имени файла
+                updateCsvLabel(target, teamCsvStatusLbl);
             } catch (Exception e) {
                 UiHelpers.showError(this, "Ошибка загрузки team_mapping.csv: " + e.getMessage());
             }
@@ -390,11 +389,32 @@ public class SettingsDialog extends JDialog {
             try {
                 Path target = Path.of("product_mapping.csv").toAbsolutePath();
                 Files.copy(chooser.getSelectedFile().toPath(), target, StandardCopyOption.REPLACE_EXISTING);
-                productCsvStatusLbl.setText("✓ Загружен");
-                productCsvStatusLbl.setForeground(GuiStyle.OK);
+                // ИЗМЕНЕНО: подсчет строк и отображение имени файла
+                updateCsvLabel(target, productCsvStatusLbl);
             } catch (Exception e) {
                 UiHelpers.showError(this, "Ошибка загрузки product_mapping.csv: " + e.getMessage());
             }
+        }
+    }
+
+    /**
+     * Обновляет лейбл состояния CSV-файла: имя, количество строк.
+     * Если файл пустой (0 строк) — пишет "0 строк", что явно сигнализирует о проблеме.
+     */
+    private void updateCsvLabel(Path file, JLabel label) {
+        if (!Files.exists(file)) {
+            label.setText("не загружен");
+            label.setForeground(GuiStyle.TEXT_DIM);
+            return;
+        }
+        try {
+            long lines = Files.lines(file).count();
+            String name = file.getFileName().toString();
+            label.setText("✓ " + name + " (" + lines + " строк)");
+            label.setForeground(lines > 0 ? GuiStyle.OK : GuiStyle.WARN);
+        } catch (Exception e) {
+            label.setText("✓ Файл найден (ошибка чтения)");
+            label.setForeground(GuiStyle.WARN);
         }
     }
 
@@ -677,7 +697,13 @@ public class SettingsDialog extends JDialog {
         jiraProjectField.setText(jcfg.defaultProject());
         jiraTeamField.setText(jcfg.team());
         jiraAssigneeField.setText(jcfg.assignee());
-        jiraDefaultEpicField.setText(jcfg.defaultEpic()); // Загрузка
+
+        // ИЗМЕНЕНО: если эпик по умолчанию не задан — подставляем MEDDEV-154619
+        String defEpic = jcfg.defaultEpic();
+        if (defEpic == null || defEpic.isBlank()) {
+            defEpic = "MEDDEV-154619";
+        }
+        jiraDefaultEpicField.setText(defEpic);
 
         for (Map.Entry<String, JTextField> entry : epicFields.entrySet()) {
             String[] parts = entry.getKey().split("\\.");
@@ -686,14 +712,9 @@ public class SettingsDialog extends JDialog {
     }
 
     private void loadCsvStatus() {
-        if (Files.exists(Path.of("team_mapping.csv"))) {
-            teamCsvStatusLbl.setText("✓ Файл найден");
-            teamCsvStatusLbl.setForeground(GuiStyle.OK);
-        }
-        if (Files.exists(Path.of("product_mapping.csv"))) {
-            productCsvStatusLbl.setText("✓ Файл найден");
-            productCsvStatusLbl.setForeground(GuiStyle.OK);
-        }
+        // ИЗМЕНЕНО: единый метод с подсчетом строк и отображением имени файла
+        updateCsvLabel(Path.of("team_mapping.csv"), teamCsvStatusLbl);
+        updateCsvLabel(Path.of("product_mapping.csv"), productCsvStatusLbl);
     }
 
     private void loadOllama() {
@@ -765,7 +786,7 @@ public class SettingsDialog extends JDialog {
         sb.append("jira.defaultProject=").append(jiraProjectField.getText().trim()).append('\n');
         sb.append("jira.team=").append(jiraTeamField.getText().trim()).append('\n');
         sb.append("jira.assignee=").append(jiraAssigneeField.getText().trim()).append('\n');
-        sb.append("jira.epic.default=").append(jiraDefaultEpicField.getText().trim()).append('\n'); // СОХРАНЕНИЕ
+        sb.append("jira.epic.default=").append(jiraDefaultEpicField.getText().trim()).append('\n');
         sb.append('\n');
 
         // --- Эпики ---

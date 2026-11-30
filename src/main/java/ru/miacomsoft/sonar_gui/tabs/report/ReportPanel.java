@@ -40,7 +40,7 @@ public class ReportPanel extends JPanel implements Reloadable {
     private final MultiSelectDropdown excludedTagsDropdown;
     private final MultiSelectDropdown rulesDropdown;
     private final JTextField textField;
-    private final JCheckBox hideProcessedCheckbox; // НОВОЕ ПОЛЕ
+    private final JCheckBox hideProcessedCheckbox;
     private final JButton applyFilterBtn;
     private final JButton exportBtn;
 
@@ -114,7 +114,8 @@ public class ReportPanel extends JPanel implements Reloadable {
         row2.add(sevDropdown);
 
         qualDropdown = new MultiSelectDropdown("Качество (QUAL)", this::noop);
-        qualDropdown.setItems(Arrays.asList("SECURITY", "RELIABILITY", "MAINTAINABILITY", "SECURITY_HOTSPOT", "ALL"));
+        qualDropdown.setItems(Arrays.asList("SECURITY", "RELIABILITY", "MAINTAINABILITY",
+                "SECURITY_HOTSPOT", "ALL"));
         qualDropdown.setSelected(ctx.getQuality() != null ? ctx.getQuality() : "ALL");
         qualDropdown.setPreferredSize(new Dimension(180, 26));
         row2.add(qualDropdown);
@@ -141,7 +142,6 @@ public class ReportPanel extends JPanel implements Reloadable {
         });
         row2.add(textField);
 
-        // ДОБАВЛЕН ЧЕКБОКС "СКРЫТЬ ОБРАБОТАННЫЕ"
         hideProcessedCheckbox = new JCheckBox("Скрыть обработанные");
         hideProcessedCheckbox.setOpaque(false);
         hideProcessedCheckbox.setForeground(GuiStyle.TEXT);
@@ -224,7 +224,7 @@ public class ReportPanel extends JPanel implements Reloadable {
         String sevCsv = sevDropdown.getSelectedCsv();
         String qualCsv = qualDropdown.getSelectedCsv();
         String statCsv = statusDropdown.getSelectedCsv();
-        boolean hideProc = hideProcessedCheckbox.isSelected(); // БЕРЕМ ИЗ ЧЕКБОКСА
+        boolean hideProc = hideProcessedCheckbox.isSelected();
 
         currentLoader = new ReportLoader(ctx, sevCsv, qualCsv, statCsv, hideProc,
                 this::onLoaded,
@@ -397,7 +397,8 @@ public class ReportPanel extends JPanel implements Reloadable {
         boolean hasUnmarked = selected.stream().anyMatch(i -> !i.isProcessed());
         if (hasUnmarked) {
             menu.addSeparator();
-            menu.add(menuItem("Добавить комментарий (" + selected.size() + ")", () -> new ReportBulkDialog(ctx, selected, this::reload).setVisible(true)));
+            menu.add(menuItem("Добавить комментарий (" + selected.size() + ")",
+                    () -> new ReportBulkDialog(ctx, selected, this::reload).setVisible(true)));
         }
         menu.show(e.getComponent(), e.getX(), e.getY());
     }
@@ -449,7 +450,7 @@ public class ReportPanel extends JPanel implements Reloadable {
         filter.project        = ctx.getProject();
         filter.severity       = sevDropdown.getSelectedCsv();
         filter.quality        = qualDropdown.getSelectedCsv();
-        filter.hideProcessed  = hideProcessedCheckbox.isSelected(); // БЕРЕМ ИЗ ЧЕКБОКСА
+        filter.hideProcessed  = hideProcessedCheckbox.isSelected();
         filter.tags           = tagsDropdown.getSelected();
         filter.excludedTags   = excludedTagsDropdown.getSelected();
         filter.rules          = rulesDropdown.getSelected();
@@ -469,7 +470,7 @@ public class ReportPanel extends JPanel implements Reloadable {
         filter.project        = ctx.getProject();
         filter.severity       = sevDropdown.getSelectedCsv();
         filter.quality        = qualDropdown.getSelectedCsv();
-        filter.hideProcessed  = hideProcessedCheckbox.isSelected(); // БЕРЕМ ИЗ ЧЕКБОКСА
+        filter.hideProcessed  = hideProcessedCheckbox.isSelected();
         filter.tags           = tagsDropdown.getSelected();
         filter.excludedTags   = excludedTagsDropdown.getSelected();
         filter.rules          = rulesDropdown.getSelected();
@@ -478,6 +479,23 @@ public class ReportPanel extends JPanel implements Reloadable {
 
         filter.selectedProjects = result.projects();
         filter.createJiraTasks = result.createJira();
+
+        // НОВОЕ: для отчёта 12, если пользователь НЕ включил "выделить всё",
+        // передаём ручной выбор issues в filter.selectedIssueKeys.
+        // Отчёт 12 будет включать только проекты и issues из этого набора.
+        if (type == ReportExportType.MULTI_PROJECT_SUMMARY && !isAllSelected) {
+            List<IssueService.IssueDto> sel = collectSelected();
+            if (sel.isEmpty()) {
+                UiHelpers.showToast(this,
+                        "Для отчёта 12 выберите issues или включите «выделить всё»", true);
+                return;
+            }
+            Set<String> selectedKeys = new LinkedHashSet<>();
+            for (IssueService.IssueDto it : sel) selectedKeys.add(it.key());
+            filter.selectedIssueKeys = selectedKeys;
+            System.out.println("[ReportPanel] Report12: ограничение по выбранным issues: "
+                    + selectedKeys.size() + " шт.");
+        }
 
         if (type == ReportExportType.MULTI_PROJECT_SUMMARY) {
             JFileChooser chooser = new JFileChooser();
@@ -560,7 +578,8 @@ public class ReportPanel extends JPanel implements Reloadable {
                         if (dialog.isSavedAndValid()) {
                             checkEpicAndProceed(onSuccess);
                         } else {
-                            UiHelpers.showToast(ReportPanel.this, "Создание задач в Jira отменено из-за отсутствия авторизации", true);
+                            UiHelpers.showToast(ReportPanel.this,
+                                    "Создание задач в Jira отменено из-за отсутствия авторизации", true);
                         }
                     });
                 }

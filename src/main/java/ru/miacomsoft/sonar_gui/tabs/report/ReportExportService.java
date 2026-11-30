@@ -1,9 +1,12 @@
 package ru.miacomsoft.sonar_gui.tabs.report;
 
+import org.json.JSONObject;
 import ru.miacomsoft.sonar_gui.backend.Issue;
+import ru.miacomsoft.sonar_gui.backend.ProductMapping;
 import ru.miacomsoft.sonar_gui.backend.SonarIssuesApi;
 import ru.miacomsoft.sonar_gui.backend.TeamMapping;
 import ru.miacomsoft.sonar_gui.backend.exporters.*;
+import ru.miacomsoft.sonar_gui.backend.jira.*;
 import ru.miacomsoft.sonar_gui.common.GuiContext;
 
 import java.nio.charset.StandardCharsets;
@@ -34,6 +37,13 @@ public class ReportExportService {
         public List<String> selectedProjects = new ArrayList<>();
         public String outputFilePath = null;
         public boolean createJiraTasks = false;
+
+        /**
+         * НОВОЕ: если задано — в сводный отчёт попадут ТОЛЬКО issues с указанными ключами.
+         * Используется вкладкой «Отчет», когда пользователь снял «выделить всё» и выбрал
+         * отдельные issues чекбоксами. null или пустой set = не ограничивать.
+         */
+        public Set<String> selectedIssueKeys = null;
     }
 
     private static final String NO_TAGS_MARKER = "__NO_TAGS__";
@@ -104,6 +114,10 @@ public class ReportExportService {
             if (filter.outputFilePath != null && !filter.outputFilePath.isBlank()) {
                 outputPath = Path.of(filter.outputFilePath);
             }
+            // НОВОЕ: пробрасываем keysCsv в filter.selectedIssueKeys, чтобы отчёт учитывал ручной выбор issues
+            if (keysCsv != null && !keysCsv.isEmpty()) {
+                filter.selectedIssueKeys = new LinkedHashSet<>(keysCsv);
+            }
             outPath = exportMultiProjectSummary(filter.selectedProjects, outputPath, filter, failedProjects);
         } else if (type == ReportExportType.QUAL_TEAM_PROJECT_HTML) {
             if (filter == null || filter.selectedProjects == null || filter.selectedProjects.isEmpty()) {
@@ -162,10 +176,15 @@ public class ReportExportService {
 
     // ============ MULTI-PROJECT SUMMARY (12) ============
 
-    private Path exportMultiProjectSummary(List<String> projectKeys, Path outputFilePath, BaseFilter filter, List<String> failedProjects) throws Exception {
+    private Path exportMultiProjectSummary(List<String> projectKeys, Path outputFilePath,
+                                           BaseFilter filter, List<String> failedProjects) throws Exception {
         String host = hostOf();
         String[] qualities = {"SECURITY", "RELIABILITY", "MAINTAINABILITY", "SECURITY_HOTSPOT"};
         String[] severities = {"BLOCKER", "HIGH", "MEDIUM", "LOW", "INFO"};
+
+        // НОВОЕ: инициализация Jira один раз для всего отчёта (если пользователь поставил галку)
+        JiraContext jiraCtx = filter.createJiraTasks ? initJiraContext() : null;
+        ProductMapping pm = filter.createJiraTasks ? ProductMapping.load() : null;
 
         StringBuilder html = new StringBuilder();
         String now = new SimpleDateFormat("dd.MM.yyyy HH:mm:ss").format(new Date());
@@ -183,6 +202,11 @@ public class ReportExportService {
         html.append(".count{font-weight:700;color:#0052cc;margin-right:15px;}\n");
         html.append(".error-block{background:#ffebe6;border:1px solid #ff8f73;border-radius:8px;padding:20px;margin-top:30px;}\n");
         html.append(".error-block h2{color:#de350b;}\n");
+        html.append(".project-error{background:#fff5f2;border:2px solid #de350b;border-left-width:6px;}\n");
+        html.append(".project-error h2{color:#de350b;margin-top:0;}\n");
+        html.append(".project-error .error-msg{color:#de350b;font-weight:600;font-size:14px;}\n");
+        html.append(".jira-badge{display:inline-block;margin-left:12px;padding:2px 8px;font-size:11px;font-weight:600;border-radius:10px;background:#deebff;color:#0747a6;}\n");
+        html.append(".jira-badge.failed{background:#ffebe6;color:#de350b;}\n");
         html.append("a{color:#0052cc;text-decoration:none;}\n");
         html.append("a:hover{text-decoration:underline;}\n");
         html.append("</style>\n</head>\n<body>\n");
@@ -192,6 +216,8 @@ public class ReportExportService {
 
         int totalProjects = projectKeys.size();
         int processedProjects = 0;
+        int createdJiraTasks = 0;
+        int failedJiraTasks = 0;
 
         for (String project : projectKeys) {
             if (cancelled) throw new InterruptedException("cancelled");
@@ -209,7 +235,8 @@ public class ReportExportService {
                 }
             }
 
-            log("[ReportExportService] Multi-Summary: загрузка проекта " + project + " (" + processedProjects + "/" + totalProjects + ")");
+            log("[ReportExportService] Multi-Summary: загрузка проекта " + project
+                    + " (" + processedProjects + "/" + totalProjects + ")");
 
             List<Issue> rawIssues = new ArrayList<>();
             try {
@@ -224,18 +251,34 @@ public class ReportExportService {
                             }
                         });
             } catch (Exception e) {
-                logErr("[ReportExportService] Ошибка загрузки проекта " + project + ": " + e.getMessage());
-                failedProjects.add(project + " — " + e.getMessage());
+                String errorMsg = humanizeError(e.getMessage());
+                logErr("[ReportExportService] Ошибка загрузки проекта " + project + ": " + errorMsg);
+                failedProjects.add(project + " — " + errorMsg);
+
+                String projectUrl = "https://" + host + "/dashboard?id=" + urlEnc(project);
+                html.append("<div class=\"project-block project-error\">\n");
+                html.append("<h2><a href=\"").append(esc(projectUrl)).append("\" target=\"_blank\">")
+                        .append(esc(project)).append("</a></h2>\n");
+                html.append("<p class=\"error-msg\">⚠ ").append(esc(errorMsg)).append("</p>\n");
+                html.append("</div>\n");
                 continue;
             }
 
             if (cancelled) throw new InterruptedException("cancelled");
 
+            // НОВОЕ: фильтр по выбранным вручную issues (если задан filter.selectedIssueKeys)
+            boolean restrictIssues = filter.selectedIssueKeys != null && !filter.selectedIssueKeys.isEmpty();
             Map<String, Issue> uniqueIssues = new LinkedHashMap<>();
             for (Issue it : rawIssues) {
-                if (passesClientFilters(it, filter)) {
-                    uniqueIssues.put(it.key, it);
-                }
+                if (!passesClientFilters(it, filter)) continue;
+                if (restrictIssues && !filter.selectedIssueKeys.contains(it.key)) continue;
+                uniqueIssues.put(it.key, it);
+            }
+
+            // Если ограничение по выбранным issues активно и ни одна issue этого проекта не попала — пропускаем
+            if (restrictIssues && uniqueIssues.isEmpty()) {
+                log("[ReportExportService] Проект " + project + " пропущен — нет issues из ручного выбора");
+                continue;
             }
 
             for (Issue it : uniqueIssues.values()) {
@@ -243,7 +286,9 @@ public class ReportExportService {
                     for (Issue.Impact im : it.impacts) {
                         String qual = im.softwareQuality != null ? im.softwareQuality.toUpperCase() : null;
                         String sev = im.severity != null ? im.severity.toUpperCase() : null;
-                        if (qual != null && sev != null && issueCounts.containsKey(qual) && issueCounts.get(qual).containsKey(sev)) {
+                        if (qual != null && sev != null
+                                && issueCounts.containsKey(qual)
+                                && issueCounts.get(qual).containsKey(sev)) {
                             issueCounts.get(qual).put(sev, issueCounts.get(qual).get(sev) + 1);
                             fileCounts.get(qual).get(sev).add(it.component);
                         }
@@ -258,29 +303,61 @@ public class ReportExportService {
                 }
             }
 
+            // team owner из product_mapping.csv (для задач Jira)
+            String teamOwner = resolveTeamOwner(pm, project);
+
             String projectUrl = "https://" + host + "/dashboard?id=" + urlEnc(project);
             html.append("<div class=\"project-block\">\n");
-            html.append("<h2><a href=\"").append(esc(projectUrl)).append("\" target=\"_blank\">").append(esc(project)).append("</a></h2>\n");
+            html.append("<h2><a href=\"").append(esc(projectUrl)).append("\" target=\"_blank\">")
+                    .append(esc(project)).append("</a>");
+            if (jiraCtx != null) {
+                html.append("<span class=\"jira-badge\">Jira: задачи создаются…</span>");
+            }
+            html.append("</h2>\n");
 
             for (String q : qualities) {
-                int totalForQual = issueCounts.get(q).values().stream().mapToInt(Integer::intValue).sum();
+                int totalForQual = issueCounts.get(q).values().stream()
+                        .mapToInt(Integer::intValue).sum();
                 if (totalForQual > 0) {
-                    String qualUrl = "https://" + host + "/project/issues?id=" + urlEnc(project) + "&impactSoftwareQualities=" + urlEnc(q);
+                    String qualUrl = "https://" + host + "/project/issues?id=" + urlEnc(project)
+                            + "&impactSoftwareQualities=" + urlEnc(q);
                     html.append("<div class=\"qual-block\">\n");
-                    html.append("<h3><a href=\"").append(esc(qualUrl)).append("\" target=\"_blank\">").append(esc(q)).append("</a> (Всего: ").append(totalForQual).append(")</h3>\n");
+                    html.append("<h3><a href=\"").append(esc(qualUrl)).append("\" target=\"_blank\">")
+                            .append(esc(q)).append("</a> (Всего: ").append(totalForQual).append(")</h3>\n");
 
                     for (String s : severities) {
                         int cnt = issueCounts.get(q).get(s);
                         int files = fileCounts.get(q).get(s).size();
                         if (cnt > 0) {
-                            String sevUrl = "https://" + host + "/project/issues?id=" + urlEnc(project) + "&impactSoftwareQualities=" + urlEnc(q) + "&impactSeverities=" + urlEnc(s);
+                            String sevUrl = "https://" + host + "/project/issues?id=" + urlEnc(project)
+                                    + "&impactSoftwareQualities=" + urlEnc(q)
+                                    + "&impactSeverities=" + urlEnc(s);
                             html.append("<div class=\"sev-row\">\n");
-                            html.append("  <a class=\"sev-name\" href=\"").append(esc(sevUrl)).append("\" target=\"_blank\">").append(esc(s)).append("</a>\n");
+                            html.append("  <a class=\"sev-name\" href=\"").append(esc(sevUrl))
+                                    .append("\" target=\"_blank\">").append(esc(s)).append("</a>\n");
                             html.append("  <div class=\"sev-stats\">");
                             html.append("    <span class=\"count\">Ошибок: ").append(cnt).append("</span>");
                             html.append("    <span>Файлов: ").append(files).append("</span>");
                             html.append("  </div>\n");
                             html.append("</div>\n");
+
+                            // НОВОЕ: создание задачи Jira на каждую пару (проект, QUAL, SEV) с cnt > 0
+                            if (jiraCtx != null) {
+                                try {
+                                    if (listener != null) {
+                                        listener.onProgress(processedProjects, totalProjects, "jira",
+                                                "Создание задачи Jira: " + project + "/" + q + "/" + s);
+                                    }
+                                    createJiraTaskForSummary(jiraCtx, project, q, s, cnt, teamOwner);
+                                    createdJiraTasks++;
+                                    log("[ReportExportService] Создана задача Jira: "
+                                            + project + "/" + q + "/" + s + " (" + cnt + " issues)");
+                                } catch (Exception je) {
+                                    failedJiraTasks++;
+                                    logErr("[ReportExportService] Ошибка создания задачи Jira для "
+                                            + project + "/" + q + "/" + s + ": " + je.getMessage());
+                                }
+                            }
                         }
                     }
                     html.append("</div>\n");
@@ -289,15 +366,27 @@ public class ReportExportService {
             html.append("</div>\n");
         }
 
-        // Добавляем блок с ошибками, если есть недоступные проекты
+        // Итоговая сводка по недоступным проектам
         if (!failedProjects.isEmpty()) {
             html.append("<div class=\"error-block\">\n");
-            html.append("<h2>⚠ Ошибки доступа к проектам</h2>\n");
-            html.append("<p>Следующие проекты не удалось загрузить:</p>\n<ul>\n");
+            html.append("<h2>⚠ Итого: проектов с ошибками — ").append(failedProjects.size()).append("</h2>\n");
+            html.append("<ul>\n");
             for (String err : failedProjects) {
                 html.append("<li>").append(esc(err)).append("</li>\n");
             }
             html.append("</ul>\n</div>\n");
+        }
+
+        // НОВОЕ: сводка по Jira-задачам, если галка была включена
+        if (jiraCtx != null) {
+            html.append("<div class=\"project-block\" style=\"background:#deebff;\">\n");
+            html.append("<h2 style=\"color:#0747a6;\">🎯 Создание задач Jira</h2>\n");
+            html.append("<p>Создано задач: <b>").append(createdJiraTasks).append("</b>");
+            if (failedJiraTasks > 0) {
+                html.append(", ошибок: <b style=\"color:#de350b;\">").append(failedJiraTasks).append("</b>");
+            }
+            html.append("</p>\n");
+            html.append("</div>\n");
         }
 
         html.append("</body>\n</html>\n");
@@ -315,13 +404,144 @@ public class ReportExportService {
         }
     }
 
+    // ============ Jira helpers for report 12 ============
+
+    private static class JiraContext {
+        final JiraClient client;
+        final JiraFieldService fieldService;
+        final JiraIssueService issueService;
+        final JiraConfig config;
+
+        JiraContext(JiraClient client, JiraFieldService fieldService,
+                    JiraIssueService issueService, JiraConfig config) {
+            this.client = client;
+            this.fieldService = fieldService;
+            this.issueService = issueService;
+            this.config = config;
+        }
+    }
+
+    private JiraContext initJiraContext() {
+        try {
+            SessionLoader.SessionInfo session = SessionLoader.loadDefault();
+            JiraClient client = new JiraClient(session.baseUrl(), session.cookieHeader());
+            JiraFieldService fieldService = new JiraFieldService(client);
+            JiraIssueService issueService = new JiraIssueService(
+                    client, session.baseUrl(), fieldService, null);
+            JiraConfig config = JiraConfig.getInstance();
+            log("[ReportExportService] Jira инициализирована для создания задач отчёта 12");
+            return new JiraContext(client, fieldService, issueService, config);
+        } catch (Exception e) {
+            logErr("[ReportExportService] Не удалось инициализировать Jira: " + e.getMessage()
+                    + " — задачи создаваться не будут");
+            return null;
+        }
+    }
+
+    private String resolveTeamOwner(ProductMapping pm, String project) {
+        if (pm == null) return "PFM134";
+        ProductMapping.ProductInfo info = pm.findInfo(project);
+        if (info != null && info.teamOwner != null && !info.teamOwner.isBlank()) {
+            return info.teamOwner.trim();
+        }
+        return "PFM134";
+    }
+
+    private void createJiraTaskForSummary(JiraContext jiraCtx, String project,
+                                          String qual, String sev, int issueCount,
+                                          String teamOwner) throws Exception {
+        JiraConfig jcfg = jiraCtx.config;
+
+        JSONObject fields = new JSONObject();
+        fields.put("project", new JSONObject().put("key", jcfg.defaultProject()));
+        fields.put("issuetype", new JSONObject().put("id", jcfg.issueType()));
+
+        String qualRus = mapQualityToRussian(qual);
+        String summary = "Исправление ошибок уровня " + sev + " (" + qualRus
+                + ") в проекте " + project;
+        fields.put("summary", summary);
+
+        StringBuilder desc = new StringBuilder();
+        desc.append("Автоматически созданная задача при построении сводного отчёта по проектам (SonarQube).\n");
+        desc.append("Проект: ").append(project).append("\n");
+        desc.append("Качество (QUAL): ").append(qualRus).append(" (").append(qual).append(")\n");
+        desc.append("Уровень (SEV): ").append(sev).append("\n");
+        desc.append("Количество ошибок: ").append(issueCount).append("\n");
+        desc.append("Команда: ").append(teamOwner).append("\n");
+        fields.put("description", desc.toString());
+
+        // assignee = я
+        try {
+            JiraUserService userService = new JiraUserService(jiraCtx.client);
+            JiraUserService.JiraUser me = userService.getMyself();
+            if (me.name() != null && !me.name().isBlank()) {
+                fields.put("assignee", new JSONObject().put("name", me.name()));
+            }
+        } catch (Exception ignored) {}
+
+        // Epic Link
+        String epicKey = jcfg.getEpic(qual, sev);
+        if (epicKey == null || epicKey.isBlank()) {
+            epicKey = jcfg.defaultEpic();
+        }
+        if (epicKey != null && !epicKey.isBlank()) {
+            Map<String, JiraFieldService.FieldMeta> meta =
+                    jiraCtx.fieldService.getCreatemeta(jcfg.defaultProject(), jcfg.issueType());
+            String epicFieldId = null;
+            for (JiraFieldService.FieldMeta fm : meta.values()) {
+                if ("Epic Link".equalsIgnoreCase(fm.name())) {
+                    epicFieldId = fm.id();
+                    break;
+                }
+            }
+            if (epicFieldId != null) {
+                fields.put(epicFieldId, epicKey);
+            }
+        }
+
+        jiraCtx.issueService.create(fields);
+    }
+
+    private static String mapQualityToRussian(String qual) {
+        if (qual == null) return "Прочее";
+        return switch (qual.toUpperCase()) {
+            case "SECURITY" -> "Безопасность";
+            case "RELIABILITY" -> "Надежность";
+            case "MAINTAINABILITY" -> "Сопровождаемость";
+            case "SECURITY_HOTSPOT" -> "Уязвимости";
+            default -> qual;
+        };
+    }
+
+    /**
+     * Перевод «сырых» HTTP-ошибок в человекочитаемый текст.
+     */
+    private static String humanizeError(String msg) {
+        if (msg == null || msg.isBlank()) return "Неизвестная ошибка";
+        String m = msg;
+        if (m.contains("HTTP 403") || m.contains("Forbidden")) {
+            return "Нет доступа к проекту (HTTP 403 Forbidden)";
+        }
+        if (m.contains("HTTP 401") || m.contains("Unauthorized")
+                || m.contains("неверный токен") || m.contains("истёк срок")) {
+            return "Требуется авторизация (HTTP 401 Unauthorized)";
+        }
+        if (m.contains("HTTP 404") || m.contains("not found")) {
+            return "Проект не найден (HTTP 404)";
+        }
+        if (m.contains("HTTP 414") || m.contains("Request-URI Too Large")) {
+            return "Слишком длинный URL (HTTP 414)";
+        }
+        return m.length() > 250 ? m.substring(0, 247) + "…" : m;
+    }
+
     // ============ QUAL TEAM PROJECT HTML (13) ============
 
-    private Path exportQualProjectHtml(List<String> projects, Path targetDir, BaseFilter filter, List<String> failedProjects) throws Exception {
+    private Path exportQualProjectHtml(List<String> projects, Path targetDir,
+                                       BaseFilter filter, List<String> failedProjects) throws Exception {
         log("[ReportExportService] Отчет 13: запуск глубокой выгрузки по проектам...");
         QualProjectHtmlExporter.writeDirectory(targetDir, projects, ctx, filter, failedProjects, listener);
 
-        // Если есть ошибки, прикрепляем лог в корень отчета
         if (!failedProjects.isEmpty()) {
             Path errorLog = targetDir.resolve("_errors.log");
             StringBuilder sb = new StringBuilder();
@@ -357,11 +577,13 @@ public class ReportExportService {
                                 + urlEnc(keysCsv) + "&additionalFields=" + urlEnc("_all")));
                 org.json.JSONArray arr = raw.optJSONArray("issues");
                 if (arr != null) {
-                    for (int j = 0; j < arr.length(); j++) out.add(Issue.from(arr.getJSONObject(j), project));
+                    for (int j = 0; j < arr.length(); j++)
+                        out.add(Issue.from(arr.getJSONObject(j), project));
                 }
             } catch (Exception e) {
                 for (String k : batch) {
-                    try { Issue it = api.fetchIssue(k); if (it != null) out.add(it); } catch (Exception ignored) {}
+                    try { Issue it = api.fetchIssue(k); if (it != null) out.add(it); }
+                    catch (Exception ignored) {}
                 }
             }
             if (listener != null) {
@@ -435,7 +657,8 @@ public class ReportExportService {
                 if (listener != null) {
                     int displayTotal = serverTotal >= 0 ? serverTotal : result.size();
                     listener.onProgress(result.size(), displayTotal, "fetching",
-                            String.format("Загружено %d из %d (страница %d)", result.size(), displayTotal, page));
+                            String.format("Загружено %d из %d (страница %d)",
+                                    result.size(), displayTotal, page));
                 }
 
                 if (batchSize < PAGE_SIZE) break;
@@ -501,10 +724,17 @@ public class ReportExportService {
         StringBuilder sb = new StringBuilder();
         String now = new SimpleDateFormat("dd.MM.yyyy HH:mm:ss").format(new Date());
         switch (type) {
-            case JIRA -> sb.append("h3. Проект: ").append(project).append("\n*Всего issues:* ").append(total).append("\n*Сгенерировано:* ").append(now).append("\n\n");
-            case MARKDOWN -> sb.append("# Отчет по проекту: ").append(project).append("\n\n**Сгенерировано:** ").append(now).append("\n**Всего issues:** ").append(total).append("\n\n---\n\n");
-            case TXT -> sb.append("=== Отчет по проекту: ").append(project).append(" ===\nСгенерировано: ").append(now).append("\nВсего issues: ").append(total).append("\n\n");
-            case CONFLUENCE -> sb.append("<style>mark.sonar-issue-mark{background-color:rgba(248,81,73,.25);border-bottom:2px solid #f85149;}</style>\n<h2>Проект: ").append(esc(project)).append("</h2>\n<p><em>Сгенерировано: ").append(esc(now)).append(" · Всего: ").append(total).append("</em></p>\n<hr/>\n");
+            case JIRA -> sb.append("h3. Проект: ").append(project).append("\n*Всего issues:* ")
+                    .append(total).append("\n*Сгенерировано:* ").append(now).append("\n\n");
+            case MARKDOWN -> sb.append("# Отчет по проекту: ").append(project)
+                    .append("\n\n**Сгенерировано:** ").append(now)
+                    .append("\n**Всего issues:** ").append(total).append("\n\n---\n\n");
+            case TXT -> sb.append("=== Отчет по проекту: ").append(project)
+                    .append(" ===\nСгенерировано: ").append(now)
+                    .append("\nВсего issues: ").append(total).append("\n\n");
+            case CONFLUENCE -> sb.append("<style>mark.sonar-issue-mark{background-color:rgba(248,81,73,.25);border-bottom:2px solid #f85149;}</style>\n<h2>Проект: ")
+                    .append(esc(project)).append("</h2>\n<p><em>Сгенерировано: ")
+                    .append(esc(now)).append(" · Всего: ").append(total).append("</em></p>\n<hr/>\n");
             default -> {}
         }
         SonarIssuesApi api = ctx.state().newApi(project);
@@ -512,7 +742,8 @@ public class ReportExportService {
         for (int i = 0; i < issues.size(); i++) {
             if (cancelled) break;
             Issue it = issues.get(i);
-            List<String> snippet; try { snippet = api.fetchSnippet(it.key); } catch (Exception e) { snippet = List.of(); }
+            List<String> snippet;
+            try { snippet = api.fetchSnippet(it.key); } catch (Exception e) { snippet = List.of(); }
             it.snippet = snippet;
             switch (type) {
                 case JIRA -> sb.append(JiraExporter.exportSingle(it, project, host)).append("\n");
@@ -520,7 +751,9 @@ public class ReportExportService {
                     sb.append(MdExporter.exportSingle(it, project, host));
                     if (!snippet.isEmpty()) {
                         sb.append("**Фрагмент кода:**\n```\n");
-                        for (String line : snippet) sb.append(line.replace("§HL_START§", ">>> ").replace("§HL_END§", " <<<")).append('\n');
+                        for (String line : snippet)
+                            sb.append(line.replace("§HL_START§", ">>> ")
+                                    .replace("§HL_END§", " <<<")).append('\n');
                         sb.append("```\n\n");
                     }
                     sb.append("---\n\n");
@@ -529,7 +762,9 @@ public class ReportExportService {
                     sb.append(TxtExporter.exportSingle(it, project, host));
                     if (!snippet.isEmpty()) {
                         sb.append("Код:\n");
-                        for (String line : snippet) sb.append(line.replace("§HL_START§", ">>> ").replace("§HL_END§", " <<<")).append('\n');
+                        for (String line : snippet)
+                            sb.append(line.replace("§HL_START§", ">>> ")
+                                    .replace("§HL_END§", " <<<")).append('\n');
                     }
                     sb.append("\n----------------------------------------\n\n");
                 }
@@ -537,7 +772,8 @@ public class ReportExportService {
                 default -> {}
             }
             if (listener != null && (i % 10 == 0 || i == total - 1)) {
-                listener.onProgress(i + 1, total, "generating", String.format("Формат %s: %d/%d", type.title, i + 1, total));
+                listener.onProgress(i + 1, total, "generating",
+                        String.format("Формат %s: %d/%d", type.title, i + 1, total));
                 log("[ReportExportService] " + type.title + ": " + (i + 1) + "/" + total);
             }
         }
@@ -559,10 +795,12 @@ public class ReportExportService {
         for (List<Issue> lst : byFile.values()) {
             for (Issue it : lst) {
                 if (cancelled) throw new InterruptedException("cancelled");
-                try { List<String> s = api.fetchSnippet(it.key); if (!s.isEmpty()) snippets.put(it.key, s); } catch (Exception ignored) {}
+                try { List<String> s = api.fetchSnippet(it.key); if (!s.isEmpty()) snippets.put(it.key, s); }
+                catch (Exception ignored) {}
                 loaded++;
                 if (listener != null && (loaded % 10 == 0 || loaded == total))
-                    listener.onProgress(loaded, total, "snippets", String.format("Фрагменты кода: %d/%d", loaded, total));
+                    listener.onProgress(loaded, total, "snippets",
+                            String.format("Фрагменты кода: %d/%d", loaded, total));
             }
         }
 
@@ -571,10 +809,12 @@ public class ReportExportService {
 
         if (targetDir != null) {
             TeamMapping mapping = withTeams ? TeamMapping.load() : null;
-            HtmlPerFileExporter.writeDirectory(targetDir, byFile, snippets, project, host, withTeams, mapping,
+            HtmlPerFileExporter.writeDirectory(targetDir, byFile, snippets, project, host,
+                    withTeams, mapping,
                     (cur, tot, msg) -> {
                         if (listener != null) listener.onProgress(cur, tot, "writing", msg);
-                        if (cur % 50 == 0 || cur == tot) log("[ReportExportService] Запись HTML: " + cur + "/" + tot);
+                        if (cur % 50 == 0 || cur == tot)
+                            log("[ReportExportService] Запись HTML: " + cur + "/" + tot);
                     });
             return targetDir;
         } else {
@@ -615,10 +855,12 @@ public class ReportExportService {
         for (List<Issue> lst : byFile.values()) {
             for (Issue it : lst) {
                 if (cancelled) throw new InterruptedException("cancelled");
-                try { List<String> s = api.fetchSnippet(it.key); if (!s.isEmpty()) snippets.put(it.key, s); } catch (Exception ignored) {}
+                try { List<String> s = api.fetchSnippet(it.key); if (!s.isEmpty()) snippets.put(it.key, s); }
+                catch (Exception ignored) {}
                 loaded++;
                 if (listener != null && (loaded % 10 == 0 || loaded == total))
-                    listener.onProgress(loaded, total, "snippets", String.format("Загрузка данных: %d/%d", loaded, total));
+                    listener.onProgress(loaded, total, "snippets",
+                            String.format("Загрузка данных: %d/%d", loaded, total));
             }
         }
 
@@ -629,7 +871,8 @@ public class ReportExportService {
                 targetDir, byFile, snippets, fullSources, project, host, mapping,
                 (cur, tot, msg) -> {
                     if (listener != null) listener.onProgress(cur, tot, "writing", msg);
-                    if (cur % 50 == 0 || cur == tot) log("[ReportExportService] Запись Team HTML: " + cur + "/" + tot);
+                    if (cur % 50 == 0 || cur == tot)
+                        log("[ReportExportService] Запись Team HTML: " + cur + "/" + tot);
                 }
         );
         return targetDir;
@@ -653,12 +896,7 @@ public class ReportExportService {
         }
 
         QualTeamHtmlExporter.writeDirectory(
-                targetDir,
-                issues,
-                api,
-                project,
-                host,
-                mapping,
+                targetDir, issues, api, project, host, mapping,
                 (cur, tot, msg) -> {
                     if (listener != null) listener.onProgress(cur, tot, "writing", msg);
                     if (cur % 25 == 0 || cur == tot) {
@@ -698,7 +936,8 @@ public class ReportExportService {
                     if (im.softwareQuality != null && stats.containsKey(im.softwareQuality.toUpperCase())) {
                         Map<String, Integer> sevMap = stats.get(im.softwareQuality.toUpperCase());
                         if (im.severity != null && sevMap.containsKey(im.severity.toUpperCase())) {
-                            sevMap.put(im.severity.toUpperCase(), sevMap.get(im.severity.toUpperCase()) + 1);
+                            sevMap.put(im.severity.toUpperCase(),
+                                    sevMap.get(im.severity.toUpperCase()) + 1);
                             counted = true;
                         }
                     }
@@ -713,8 +952,10 @@ public class ReportExportService {
             }
             if (counted) totalKept++;
             if (listener != null && totalKept % 1000 == 0) {
-                listener.onProgress(totalKept, issues.size(), "generating", "Подсчет статистики: " + totalKept);
-                log("[ReportExportService] Qual Summary: обработано " + totalKept + " / " + issues.size());
+                listener.onProgress(totalKept, issues.size(), "generating",
+                        "Подсчет статистики: " + totalKept);
+                log("[ReportExportService] Qual Summary: обработано " + totalKept
+                        + " / " + issues.size());
             }
         }
 
@@ -756,13 +997,15 @@ public class ReportExportService {
         Map<String, List<Issue>> byFile = groupByFile(issues);
 
         log("[ReportExportService] LLM MD: начало генерации (" + byFile.size() + " файлов)...");
-        if (listener != null) listener.onProgress(issues.size(), issues.size(), "generating", "Сохранение MD файлов…");
+        if (listener != null) listener.onProgress(issues.size(), issues.size(),
+                "generating", "Сохранение MD файлов…");
 
         if (targetDir != null) {
             LlmMdExporter.writeDirectory(targetDir, byFile, ctx.state().newApi(project), project, host,
                     (cur, tot, msg) -> {
                         if (listener != null) listener.onProgress(cur, tot, "writing", msg);
-                        if (cur % 50 == 0 || cur == tot) log("[ReportExportService] Запись LLM MD: " + cur + "/" + tot);
+                        if (cur % 50 == 0 || cur == tot)
+                            log("[ReportExportService] Запись LLM MD: " + cur + "/" + tot);
                     });
             return targetDir;
         } else {
@@ -779,18 +1022,22 @@ public class ReportExportService {
         Map<String, List<Issue>> byFile = groupByFile(issues);
 
         log("[ReportExportService] Team Module: начало генерации (" + byFile.size() + " файлов)...");
-        if (listener != null) listener.onProgress(issues.size(), issues.size(), "generating", "Сохранение Team/Module файлов…");
+        if (listener != null) listener.onProgress(issues.size(), issues.size(),
+                "generating", "Сохранение Team/Module файлов…");
 
         if (targetDir != null) {
-            TeamModuleMdExporter.writeDirectory(targetDir, byFile, ctx.state().newApi(project), project, host, TeamMapping.load(),
+            TeamModuleMdExporter.writeDirectory(targetDir, byFile,
+                    ctx.state().newApi(project), project, host, TeamMapping.load(),
                     (cur, tot, msg) -> {
                         if (listener != null) listener.onProgress(cur, tot, "writing", msg);
-                        if (cur % 50 == 0 || cur == tot) log("[ReportExportService] Запись Team Module: " + cur + "/" + tot);
+                        if (cur % 50 == 0 || cur == tot)
+                            log("[ReportExportService] Запись Team Module: " + cur + "/" + tot);
                     });
             return targetDir;
         } else {
             Path zip = Files.createTempFile("sonar_team_", ".zip");
-            TeamModuleMdExporter.writeZip(zip, byFile, ctx.state().newApi(project), project, host, TeamMapping.load());
+            TeamModuleMdExporter.writeZip(zip, byFile,
+                    ctx.state().newApi(project), project, host, TeamMapping.load());
             log("[ReportExportService] Team Module ZIP: " + zip);
             return zip;
         }
@@ -798,7 +1045,9 @@ public class ReportExportService {
 
     private Map<String, List<Issue>> groupByFile(List<Issue> issues) {
         Map<String, List<Issue>> byFile = new TreeMap<>();
-        for (Issue it : issues) byFile.computeIfAbsent(it.component != null ? it.component : "(unknown)", k -> new ArrayList<>()).add(it);
+        for (Issue it : issues)
+            byFile.computeIfAbsent(it.component != null ? it.component : "(unknown)",
+                    k -> new ArrayList<>()).add(it);
         return byFile;
     }
 
@@ -814,12 +1063,20 @@ public class ReportExportService {
     }
 
     private static String suggestedName(ReportExportType type, String project) {
-        String safe = (project == null ? "report" : project).replaceAll("[^A-Za-z0-9._-]", "_");
+        String safe = (project == null ? "report" : project)
+                .replaceAll("[^A-Za-z0-9._-]", "_");
         if (safe.isEmpty()) safe = "report";
         String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss").format(new Date());
         return safe + "_" + stamp + "." + type.ext;
     }
 
-    private static String urlEnc(String s) { try { return java.net.URLEncoder.encode(s == null ? "" : s, "UTF-8"); } catch (Exception e) { return s; } }
-    private static String esc(String s) { return s == null ? "" : s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;"); }
+    private static String urlEnc(String s) {
+        try { return java.net.URLEncoder.encode(s == null ? "" : s, "UTF-8"); }
+        catch (Exception e) { return s; }
+    }
+
+    private static String esc(String s) {
+        return s == null ? "" : s.replace("&", "&amp;").replace("<", "&lt;")
+                .replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;");
+    }
 }

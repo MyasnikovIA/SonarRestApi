@@ -7,7 +7,10 @@ import ru.miacomsoft.sonar_gui.common.services.HealthService;
 import ru.miacomsoft.sonar_gui.common.services.ProjectsService;
 
 import javax.swing.*;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
 import java.awt.*;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -17,6 +20,8 @@ import java.util.function.Consumer;
  * Работает напрямую с ServerState:
  *   - health проверяется через HealthService → SonarClient /api/system/ping;
  *   - список проектов грузится через ProjectsService → SonarClient /api/components/search.
+ *
+ * НОВОЕ: выпадающий список проектов поддерживает фильтрацию по мере ввода текста.
  */
 public class TopBar extends JPanel {
 
@@ -30,6 +35,11 @@ public class TopBar extends JPanel {
     private final JLabel statusDot;
     private final JLabel statusText;
     private final JButton refreshBtn;
+
+    /** Список всех доступных проектов (для фильтрации). */
+    private final List<String> allProjects = new ArrayList<>();
+    /** Флаг для предотвращения рекурсивного срабатывания слушателей при обновлении модели. */
+    private boolean updatingCombo = false;
 
     private Consumer<GuiContext> onRefresh;
     private Timer healthTimer;
@@ -60,6 +70,14 @@ public class TopBar extends JPanel {
         projectCombo.setForeground(GuiStyle.TEXT);
         projectCombo.setFont(GuiStyle.FONT_MONO);
         left.add(projectCombo);
+
+        // DocumentListener для фильтрации списка проектов при вводе
+        JTextField editor = (JTextField) projectCombo.getEditor().getEditorComponent();
+        editor.getDocument().addDocumentListener(new DocumentListener() {
+            @Override public void insertUpdate(DocumentEvent e)  { if (!updatingCombo) filterProjectCombo(); }
+            @Override public void removeUpdate(DocumentEvent e)  { if (!updatingCombo) filterProjectCombo(); }
+            @Override public void changedUpdate(DocumentEvent e) { /* not used */ }
+        });
 
         JButton loadProjects = UiHelpers.secondaryButton("↻");
         loadProjects.setToolTipText("Загрузить список проектов из SonarQube");
@@ -111,6 +129,7 @@ public class TopBar extends JPanel {
 
         // события
         projectCombo.addActionListener(e -> {
+            if (updatingCombo) return;
             Object v = projectCombo.getEditor().getItem();
             String s = v == null ? "" : v.toString().trim();
             ctx.setProject(s);
@@ -134,13 +153,63 @@ public class TopBar extends JPanel {
             Object cur = projectCombo.getEditor().getItem();
             String s = cur == null ? "" : cur.toString().trim();
             if (!s.equals(c.getProject())) {
+                updatingCombo = true;
                 projectCombo.getEditor().setItem(c.getProject());
+                updatingCombo = false;
             }
         }));
     }
 
     public void setOnRefresh(Consumer<GuiContext> callback) {
         this.onRefresh = callback;
+    }
+
+    // ============ FILTER ============
+
+    /**
+     * Фильтрует выпадающий список проектов по вхождению текста.
+     * Вызывается при каждом изменении текста в поле редактора.
+     */
+    private void filterProjectCombo() {
+        SwingUtilities.invokeLater(() -> {
+            if (updatingCombo) return;
+
+            Object item = projectCombo.getEditor().getItem();
+            String text = item == null ? "" : item.toString();
+            String lower = text.trim().toLowerCase();
+
+            List<String> filtered = new ArrayList<>();
+            for (String p : allProjects) {
+                if (p.toLowerCase().contains(lower)) {
+                    filtered.add(p);
+                }
+            }
+
+            if (filtered.isEmpty() && !lower.isEmpty()) {
+                projectCombo.hidePopup();
+                return;
+            }
+
+            updatingCombo = true;
+            DefaultComboBoxModel<String> model = new DefaultComboBoxModel<>();
+            for (String p : filtered) {
+                model.addElement(p);
+            }
+            projectCombo.setModel(model);
+            projectCombo.getEditor().setItem(text);
+
+            // Если введённый текст полностью совпадает с одним из проектов —
+            // выделяем его как выбранный.
+            if (filtered.contains(text)) {
+                projectCombo.setSelectedItem(text);
+            }
+
+            updatingCombo = false;
+
+            if (!filtered.isEmpty() && !lower.isEmpty()) {
+                projectCombo.showPopup();
+            }
+        });
     }
 
     // ============ HEALTH ============
@@ -183,8 +252,18 @@ public class TopBar extends JPanel {
                 try {
                     List<ProjectsService.ProjectItem> list = get();
                     String current = ctx.getProject();
+
+                    allProjects.clear();
+                    for (ProjectsService.ProjectItem p : list) {
+                        allProjects.add(p.key());
+                    }
+
+                    updatingCombo = true;
                     projectCombo.removeAllItems();
-                    for (ProjectsService.ProjectItem p : list) projectCombo.addItem(p.key());
+                    for (String p : allProjects) {
+                        projectCombo.addItem(p);
+                    }
+
                     if (current != null && !current.isBlank()) {
                         projectCombo.getEditor().setItem(current);
                     } else if (projectCombo.getItemCount() > 0) {
@@ -192,6 +271,7 @@ public class TopBar extends JPanel {
                         projectCombo.setSelectedItem(first);
                         ctx.setProject(first);
                     }
+                    updatingCombo = false;
                 } catch (Exception ex) {
                     UiHelpers.showToast(TopBar.this,
                             "Не удалось загрузить проекты: " + ex.getMessage(), true);

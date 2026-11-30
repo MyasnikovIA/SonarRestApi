@@ -117,7 +117,7 @@ public class ReportExportDialog extends JDialog {
                 type == ReportExportType.QUAL_TEAM_HTML ||
                 type == ReportExportType.LLM_MD_ZIP ||
                 type == ReportExportType.TEAM_MODULE_ZIP ||
-                type == ReportExportType.QUAL_TEAM_PROJECT_HTML; // <-- Добавлен отчет 13
+                type == ReportExportType.QUAL_TEAM_PROJECT_HTML;
     }
 
     private void startExport() {
@@ -204,7 +204,22 @@ public class ReportExportDialog extends JDialog {
 
         if (isDir) {
             statusLbl.setText("Готово. Отчет сохранен в каталог.");
-            UiHelpers.showToast(this, "Сохранено в: " + resultPath.toAbsolutePath() + " (за " + formatElapsed(elapsed) + ")", false);
+            UiHelpers.showToast(this, "Сохранено в: " + resultPath.toAbsolutePath()
+                    + " (за " + formatElapsed(elapsed) + ")", false);
+            dispose();
+            return;
+        }
+
+        // НОВОЕ: MULTI_PROJECT_SUMMARY уже записан по пути, выбранному пользователем
+        // (в ReportFilterPanel/ReportPanel → filter.outputFilePath).
+        // Повторно спрашивать "куда сохранить?" НЕ НУЖНО.
+        if (type == ReportExportType.MULTI_PROJECT_SUMMARY
+                && filter != null
+                && filter.outputFilePath != null
+                && !filter.outputFilePath.isBlank()) {
+            statusLbl.setText("Готово. Отчет сохранен.");
+            UiHelpers.showToast(this, "Сохранено: " + resultPath.toAbsolutePath()
+                    + " (за " + formatElapsed(elapsed) + ")", false);
             dispose();
             return;
         }
@@ -225,7 +240,8 @@ public class ReportExportDialog extends JDialog {
         try {
             Files.copy(resultPath, target, StandardCopyOption.REPLACE_EXISTING);
             Files.deleteIfExists(resultPath);
-            UiHelpers.showToast(this, "Сохранено: " + target.toAbsolutePath() + " (за " + formatElapsed(elapsed) + ")", false);
+            UiHelpers.showToast(this, "Сохранено: " + target.toAbsolutePath()
+                    + " (за " + formatElapsed(elapsed) + ")", false);
             dispose();
         } catch (Exception e) {
             UiHelpers.showError(this, "Ошибка сохранения: " + e.getMessage());

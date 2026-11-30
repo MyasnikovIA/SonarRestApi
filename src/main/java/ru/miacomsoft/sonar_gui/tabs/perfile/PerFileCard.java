@@ -8,11 +8,13 @@ import javax.swing.*;
 import javax.swing.table.AbstractTableModel;
 import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.TableColumn;
+import javax.swing.table.TableRowSorter;
 import java.awt.*;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
 
 public class PerFileCard extends JPanel {
 
@@ -34,6 +36,7 @@ public class PerFileCard extends JPanel {
     private final JCheckBox fileCheckbox;
     private final JTable table;
     private final PerFileTableModel tableModel;
+    private final TableRowSorter<PerFileTableModel> sorter;
     private boolean globalAll = false;
 
     public PerFileCard(IssueService.FileGroup group, Delegate delegate) {
@@ -68,6 +71,9 @@ public class PerFileCard extends JPanel {
 
         tableModel = new PerFileTableModel(rows);
         table = new JTable(tableModel);
+        sorter = new TableRowSorter<>(tableModel);
+        table.setRowSorter(sorter);
+
         table.setBackground(GuiStyle.BG2);
         table.setForeground(GuiStyle.TEXT);
         table.setFont(GuiStyle.FONT_MONO);
@@ -135,7 +141,8 @@ public class PerFileCard extends JPanel {
             @Override public Component getTableCellRendererComponent(JTable t, Object v,
                                                                      boolean sel, boolean focus, int row, int col) {
                 String msg = v == null ? "" : v.toString();
-                IssueService.IssueDto dto = rows.get(row).issue;
+                int modelRow = table.convertRowIndexToModel(row);
+                IssueService.IssueDto dto = rows.get(modelRow).issue;
                 String prefix = "";
                 if (dto.isProcessed()) {
                     prefix = "<span style='color:#3fb950;font-weight:bold;'>["
@@ -150,9 +157,10 @@ public class PerFileCard extends JPanel {
 
         table.addMouseListener(new MouseAdapter() {
             @Override public void mouseClicked(MouseEvent e) {
-                int row = table.rowAtPoint(e.getPoint());
+                int viewRow = table.rowAtPoint(e.getPoint());
                 int col = table.columnAtPoint(e.getPoint());
-                if (row < 0) return;
+                if (viewRow < 0) return;
+                int row = table.convertRowIndexToModel(viewRow);
 
                 if (e.getClickCount() == 1 && col == 0 && !globalAll) {
                     PerFileRowModel r = rows.get(row);
@@ -193,6 +201,32 @@ public class PerFileCard extends JPanel {
         setMaximumSize(new Dimension(Integer.MAX_VALUE, cardH));
     }
 
+    public boolean applyFilter(String ruleText, String msgText, String statusText) {
+        String r = ruleText == null ? "" : ruleText.trim().toLowerCase();
+        String m = msgText == null ? "" : msgText.trim().toLowerCase();
+        String s = statusText == null ? "ALL" : statusText.trim();
+
+        sorter.setRowFilter(new javax.swing.RowFilter<PerFileTableModel, Integer>() {
+            @Override
+            public boolean include(Entry<? extends PerFileTableModel, ? extends Integer> entry) {
+                PerFileRowModel row = rows.get(entry.getIdentifier());
+                IssueService.IssueDto it = row.issue;
+
+                if (!r.isEmpty() && !it.rule().toLowerCase().contains(r)) return false;
+                if (!m.isEmpty() && !it.message().toLowerCase().contains(m)) return false;
+
+                if (!"ALL".equalsIgnoreCase(s)) {
+                    if (!s.equalsIgnoreCase(it.status())) return false;
+                }
+                return true;
+            }
+        });
+
+        boolean hasVisible = sorter.getViewRowCount() > 0;
+        setVisible(hasVisible);
+        return hasVisible;
+    }
+
     public void setGlobalSelectAll(boolean global) {
         this.globalAll = global;
 
@@ -217,20 +251,25 @@ public class PerFileCard extends JPanel {
 
     private void handlePopup(MouseEvent e) {
         if (!e.isPopupTrigger()) return;
-        int row = table.rowAtPoint(e.getPoint());
-        if (row < 0) return;
-        table.setRowSelectionInterval(row, row);
+        int viewRow = table.rowAtPoint(e.getPoint());
+        if (viewRow < 0) return;
+        int modelRow = table.convertRowIndexToModel(viewRow);
+
+        table.setRowSelectionInterval(viewRow, viewRow);
         List<IssueService.IssueDto> selected = getSelectedIssues();
-        if (selected.isEmpty()) selected = List.of(rows.get(row).issue);
-        if (delegate != null) delegate.onIssueContextMenu(e, rows.get(row).issue, selected);
+        if (selected.isEmpty()) selected = List.of(rows.get(modelRow).issue);
+        if (delegate != null) delegate.onIssueContextMenu(e, rows.get(modelRow).issue, selected);
     }
 
     public List<IssueService.IssueDto> getSelectedIssues() {
-        if (globalAll) {
-            return getAllIssues();
-        }
         List<IssueService.IssueDto> out = new ArrayList<>();
-        for (PerFileRowModel r : rows) if (r.selected) out.add(r.issue);
+        for (int i = 0; i < table.getRowCount(); i++) { // Итерируемся только по видимым строкам
+            int modelRow = table.convertRowIndexToModel(i);
+            PerFileRowModel r = rows.get(modelRow);
+            if (globalAll || r.selected) {
+                out.add(r.issue);
+            }
+        }
         return out;
     }
 
@@ -241,15 +280,19 @@ public class PerFileCard extends JPanel {
     }
 
     public void setAllSelected(boolean sel) {
-        for (PerFileRowModel r : rows) r.selected = sel;
+        for (int i = 0; i < table.getRowCount(); i++) {
+            int modelRow = table.convertRowIndexToModel(i);
+            rows.get(modelRow).selected = sel;
+        }
         tableModel.fireTableDataChanged();
         fileCheckbox.setSelected(sel);
     }
 
     public void syncHeaderCheckbox() {
-        boolean all = !rows.isEmpty();
-        for (PerFileRowModel r : rows) {
-            if (!r.selected) { all = false; break; }
+        boolean all = table.getRowCount() > 0;
+        for (int i = 0; i < table.getRowCount(); i++) {
+            int modelRow = table.convertRowIndexToModel(i);
+            if (!rows.get(modelRow).selected) { all = false; break; }
         }
         fileCheckbox.setSelected(all);
     }

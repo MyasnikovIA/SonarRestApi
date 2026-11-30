@@ -12,6 +12,8 @@ import ru.miacomsoft.sonar_gui.tabs.perfile.dialogs.PerFilePromptDialog;
 import ru.miacomsoft.sonar_gui.tabs.perfile.dialogs.PerFileTagsDialog;
 
 import javax.swing.*;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
 import java.awt.*;
 import java.awt.event.MouseEvent;
 import java.util.ArrayList;
@@ -25,7 +27,13 @@ public class PerFilePanel extends JPanel implements Reloadable {
 
     private final JCheckBox masterCheckbox;
     private final JCheckBox hideProcessedCheckbox;
-    private final JTextField filterField;
+
+    // Поля фильтрации
+    private final JTextField ruleFilterField = UiHelpers.darkField("");
+    private final JTextField msgFilterField = UiHelpers.darkField("");
+    private final JComboBox<String> statusFilterCombo = UiHelpers.darkCombo(
+            new String[]{"ALL", "OPEN", "CONFIRMED", "ACCEPTED", "FALSE_POSITIVE", "FIXED", "WONTFIX"}, "ALL");
+
     private final JButton bulkButton;
     private final JPanel cardsContainer;
     private final JLabel headerLabel;
@@ -37,10 +45,8 @@ public class PerFilePanel extends JPanel implements Reloadable {
     private int total = 0;
     private int totalPages = 1;
     private List<PerFileCard> cards = new ArrayList<>();
-    private String filterText = "";
     private boolean isAllSelected = false;
 
-    // Данные для режима "Выбрать всё"
     private List<IssueService.IssueDto> allSelectedIssues = null;
     private SwingWorker<List<IssueService.IssueDto>, Void> allSelectWorker = null;
 
@@ -93,16 +99,19 @@ public class PerFilePanel extends JPanel implements Reloadable {
         });
         topRight.add(hideProcessedCheckbox);
 
-        filterField = UiHelpers.darkField("");
-        filterField.setPreferredSize(new Dimension(240, 26));
-        filterField.addActionListener(e -> applyTextFilter());
-        topRight.add(filterField);
+        // Добавляем новые поля фильтрации
+        ruleFilterField.setPreferredSize(new Dimension(150, 26));
+        ruleFilterField.setToolTipText("Фильтр по правилу (rule)...");
+        topRight.add(ruleFilterField);
 
-        JButton applyFilterBtn = UiHelpers.secondaryButton("Применить");
-        applyFilterBtn.addActionListener(e -> applyTextFilter());
-        topRight.add(applyFilterBtn);
+        msgFilterField.setPreferredSize(new Dimension(200, 26));
+        msgFilterField.setToolTipText("Фильтр по тексту сообщения...");
+        topRight.add(msgFilterField);
 
-        // Кнопка массовых действий (изначально скрыта, появляется при выборе)
+        statusFilterCombo.setPreferredSize(new Dimension(120, 26));
+        statusFilterCombo.setToolTipText("Фильтр по статусу");
+        topRight.add(statusFilterCombo);
+
         bulkButton = UiHelpers.primaryButton("Действия с выбранными (0)");
         bulkButton.setVisible(false);
         bulkButton.addActionListener(e -> openBulkDialog());
@@ -141,6 +150,16 @@ public class PerFilePanel extends JPanel implements Reloadable {
 
         add(pageBar, BorderLayout.SOUTH);
 
+        // Слушатели для полей фильтрации
+        DocumentListener filterListener = new DocumentListener() {
+            public void insertUpdate(DocumentEvent e)  { applyFilters(); }
+            public void removeUpdate(DocumentEvent e)  { applyFilters(); }
+            public void changedUpdate(DocumentEvent e) { applyFilters(); }
+        };
+        ruleFilterField.getDocument().addDocumentListener(filterListener);
+        msgFilterField.getDocument().addDocumentListener(filterListener);
+        statusFilterCombo.addActionListener(e -> applyFilters());
+
         ctx.onProjectChanged(c -> { page = 1; reload(); });
         ctx.onFiltersChanged(c -> { page = 1; reload(); });
 
@@ -149,7 +168,6 @@ public class PerFilePanel extends JPanel implements Reloadable {
 
     @Override
     public void reload() {
-        // Сбрасываем состояние выбора при любой перезагрузке
         masterCheckbox.setSelected(false);
         isAllSelected = false;
         cancelAllSelectFetch();
@@ -211,7 +229,7 @@ public class PerFilePanel extends JPanel implements Reloadable {
         prevBtn.setEnabled(page > 1);
         nextBtn.setEnabled(page < totalPages);
 
-        applyTextFilter();
+        applyFilters();
         updateBulkButton();
     }
 
@@ -223,36 +241,19 @@ public class PerFilePanel extends JPanel implements Reloadable {
         updateBulkButton();
     }
 
-    /**
-     * Запуск асинхронной загрузки всех issues по текущим фильтрам для подсчёта.
-     */
     private void triggerAllSelectFetch() {
         if (allSelectWorker != null && !allSelectWorker.isDone()) {
             allSelectWorker.cancel(true);
         }
         allSelectedIssues = null;
-        updateBulkButton(); // Переводит кнопку в режим "Подсчёт..."
+        updateBulkButton();
 
         allSelectWorker = new SwingWorker<>() {
             @Override protected List<IssueService.IssueDto> doInBackground() throws Exception {
                 IssueService service = new IssueService(ctx);
-                // Загружаем всё, что подходит под глобальные фильтры
                 List<IssueService.IssueDto> all = service.fetchAllIssues(
                         ctx.getProject(), ctx.getSeverity(), ctx.getQuality(),
                         ctx.isHideProcessed(), "ALL", null);
-
-                // Применяем локальный текстовый фильтр, если он есть
-                if (!filterText.isEmpty()) {
-                    List<IssueService.IssueDto> filtered = new ArrayList<>();
-                    for (IssueService.IssueDto it : all) {
-                        if (isCancelled()) break;
-                        boolean m = (it.key() != null && it.key().toLowerCase().contains(filterText))
-                                || (it.message() != null && it.message().toLowerCase().contains(filterText))
-                                || (it.component() != null && it.component().toLowerCase().contains(filterText));
-                        if (m) filtered.add(it);
-                    }
-                    return filtered;
-                }
                 return all;
             }
 
@@ -260,6 +261,7 @@ public class PerFilePanel extends JPanel implements Reloadable {
                 if (isCancelled() || !isAllSelected) return;
                 try {
                     allSelectedIssues = get();
+                    applyFilters(); // Применяем текстовые фильтры к глобально загруженным данным
                     updateBulkButton();
                 } catch (Exception e) {
                     UiHelpers.showToast(PerFilePanel.this, "Ошибка подсчёта: " + e.getMessage(), true);
@@ -280,10 +282,30 @@ public class PerFilePanel extends JPanel implements Reloadable {
 
     private List<IssueService.IssueDto> collectSelected() {
         if (isAllSelected) {
-            return allSelectedIssues != null ? allSelectedIssues : new ArrayList<>();
+            // Если выбрано всё, фильтруем список по текущим введенным фильтрам
+            if (allSelectedIssues == null) return new ArrayList<>();
+
+            String r = ruleFilterField.getText().trim().toLowerCase();
+            String m = msgFilterField.getText().trim().toLowerCase();
+            String s = (String) statusFilterCombo.getSelectedItem();
+            if (s == null) s = "ALL";
+
+            List<IssueService.IssueDto> filtered = new ArrayList<>();
+            for (IssueService.IssueDto it : allSelectedIssues) {
+                if (!r.isEmpty() && !it.rule().toLowerCase().contains(r)) continue;
+                if (!m.isEmpty() && !it.message().toLowerCase().contains(m)) continue;
+                if (!"ALL".equalsIgnoreCase(s) && !s.equalsIgnoreCase(it.status())) continue;
+                filtered.add(it);
+            }
+            return filtered;
         }
+
         List<IssueService.IssueDto> out = new ArrayList<>();
-        for (PerFileCard c : cards) out.addAll(c.getSelectedIssues());
+        for (PerFileCard c : cards) {
+            if (c.isVisible()) {
+                out.addAll(c.getSelectedIssues());
+            }
+        }
         return out;
     }
 
@@ -294,8 +316,9 @@ public class PerFilePanel extends JPanel implements Reloadable {
                 bulkButton.setText("Подсчёт всех записей...");
                 bulkButton.setEnabled(false);
             } else if (allSelectedIssues != null) {
-                bulkButton.setText("Действия со всеми (" + allSelectedIssues.size() + ")");
-                bulkButton.setEnabled(true);
+                int count = collectSelected().size();
+                bulkButton.setText("Действия со всеми (" + count + ")");
+                bulkButton.setEnabled(count > 0);
             } else {
                 bulkButton.setText("Подсчёт всех записей...");
                 bulkButton.setEnabled(false);
@@ -305,6 +328,27 @@ public class PerFilePanel extends JPanel implements Reloadable {
             bulkButton.setVisible(n > 0);
             bulkButton.setEnabled(true);
             bulkButton.setText("Действия с выбранными (" + n + ")");
+        }
+    }
+
+    private void applyFilters() {
+        String r = ruleFilterField.getText().trim();
+        String m = msgFilterField.getText().trim();
+        String s = (String) statusFilterCombo.getSelectedItem();
+
+        int visibleCards = 0;
+        for (PerFileCard card : cards) {
+            boolean matches = card.applyFilter(r, m, s);
+            if (matches) visibleCards++;
+        }
+
+        cardsContainer.revalidate();
+        cardsContainer.repaint();
+
+        if (isAllSelected) {
+            updateBulkButton(); // Пересчитываем количество для кнопки "Действия со всеми"
+        } else {
+            updateBulkButton();
         }
     }
 
@@ -399,33 +443,6 @@ public class PerFilePanel extends JPanel implements Reloadable {
                 } catch (Exception ignored) {}
             }
         }.execute();
-    }
-
-    private void applyTextFilter() {
-        filterText = filterField.getText().trim().toLowerCase();
-        for (PerFileCard card : cards) {
-            boolean matches = filterText.isEmpty()
-                    || card.getFileName().toLowerCase().contains(filterText);
-            if (!matches) {
-                for (IssueService.IssueDto it : card.getAllIssues()) {
-                    if ((it.message() != null && it.message().toLowerCase().contains(filterText))
-                            || (it.rule() != null && it.rule().toLowerCase().contains(filterText))) {
-                        matches = true;
-                        break;
-                    }
-                }
-            }
-            card.setVisible(matches);
-        }
-        cardsContainer.revalidate();
-        cardsContainer.repaint();
-
-        // Если включен глобальный выбор, пересчитываем данные с учётом текста
-        if (isAllSelected) {
-            triggerAllSelectFetch();
-        } else {
-            updateBulkButton();
-        }
     }
 
     private JLabel emptyLabel(String text) {

@@ -414,7 +414,7 @@ public class PerFileMassAiDialog extends JDialog {
             @Override protected OllamaResponse doInBackground() throws Exception {
                 if (isCancelled() || forceStop) return null;
 
-                // 1. Генерируем базовый промпт (используя текущий статус)
+                // 1. Генерируем базовый промпт
                 String prompt = aiService.buildPrompt("status-comment", issue.key(), status, status);
                 if (prompt == null) prompt = "";
 
@@ -424,19 +424,47 @@ public class PerFileMassAiDialog extends JDialog {
                     fullSource = ctx.state().newApi(ctx.getProject()).fetchFullSource(ctx.getProject() + ":" + issue.component());
                 } catch (Exception ignored) {}
 
-                // 3. Добавляем исходник в конец, если его там еще нет
+                // 3. Добавляем исходник в конец
                 if (fullSource != null && !fullSource.isEmpty()) {
                     if (!prompt.contains(fullSource.trim())) {
                         prompt += "\n\n### Полный исходный код файла для контекста:\n```\n" + fullSource + "\n```\n";
                     }
                 }
 
-                // 4. Отправляем напрямую в Ollama
-                OllamaClient client = new OllamaClient(ctx.ollamaConfig());
-                String raw = client.chat(prompt);
+                // 4. ЦИКЛ ПОВТОРНЫХ ПОПЫТОК ПРИ ЛИМИТАХ
+                int maxRetries = 5;
+                for (int attempt = 1; attempt <= maxRetries; attempt++) {
+                    if (isCancelled() || forceStop) return null;
 
-                return OllamaResponse.parse(raw);
+                    try {
+                        OllamaClient client = new OllamaClient(ctx.ollamaConfig());
+                        String raw = client.chat(prompt);
+                        return OllamaResponse.parse(raw);
+                    } catch (Exception e) {
+                        String msg = e.getMessage();
+                        // Проверяем на ошибку 500 или лимит
+                        if (msg != null && (msg.contains("usage limit reached") || msg.contains("HTTP 500"))) {
+                            if (attempt == maxRetries) {
+                                throw new Exception("Достигнут лимит повторных попыток. Ошибка: " + msg);
+                            }
+
+                            final int currentAttempt = attempt;
+                            SwingUtilities.invokeLater(() ->
+                                    updateState(PerFileMassAiDialog.State.ASKING_AI,
+                                            "Лимит ИИ достигнут. Ждем 20 сек (попытка " + currentAttempt + "/" + maxRetries + ")...")
+                            );
+
+                            // Ждем 20 секунд
+                            Thread.sleep(20000);
+                        } else {
+                            // Если ошибка другая (например, нет сети), бросаем дальше
+                            throw e;
+                        }
+                    }
+                }
+                return null;
             }
+
             @Override protected void done() {
                 if (isCancelled() || forceStop) return;
                 try {

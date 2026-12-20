@@ -33,6 +33,16 @@ public final class HtmlPerFileExporter {
                                Map<String, List<String>> issueSnippets,
                                String projectName, String host,
                                boolean useTeams, TeamMapping mapping) throws IOException {
+        return writeZip(target, issuesByFile, issueSnippets, projectName, host,
+                useTeams, mapping, null);
+    }
+
+    public static int writeZip(Path target,
+                               Map<String, List<Issue>> issuesByFile,
+                               Map<String, List<String>> issueSnippets,
+                               String projectName, String host,
+                               boolean useTeams, TeamMapping mapping,
+                               Map<String, String> fullSources) throws IOException {
         try (OutputStream fos = new BufferedOutputStream(Files.newOutputStream(target));
              ZipOutputStream zos = new ZipOutputStream(fos, StandardCharsets.UTF_8)) {
             zos.setLevel(6);
@@ -43,8 +53,9 @@ public final class HtmlPerFileExporter {
             for (Map.Entry<String, List<Issue>> e : issuesByFile.entrySet()) {
                 String fileName = e.getKey();
                 List<Issue> issues = e.getValue();
+                String fullSource = (fullSources != null) ? fullSources.get(fileName) : null;
 
-                String html = formatHtmlFile(issues, issueSnippets, projectName, host, fileName);
+                String html = formatHtmlFile(issues, issueSnippets, projectName, host, fileName, fullSource);
                 String entryName = makeEntryName(fileName, useTeams, mapping);
 
                 zos.putNextEntry(new ZipEntry(entryName));
@@ -71,6 +82,17 @@ public final class HtmlPerFileExporter {
                                      String projectName, String host,
                                      boolean useTeams, TeamMapping mapping,
                                      ProgressCallback progress) throws IOException {
+        return writeDirectory(targetDir, issuesByFile, issueSnippets, projectName, host,
+                useTeams, mapping, progress, null);
+    }
+
+    public static int writeDirectory(Path targetDir,
+                                     Map<String, List<Issue>> issuesByFile,
+                                     Map<String, List<String>> issueSnippets,
+                                     String projectName, String host,
+                                     boolean useTeams, TeamMapping mapping,
+                                     ProgressCallback progress,
+                                     Map<String, String> fullSources) throws IOException {
         Files.createDirectories(targetDir);
         int total = issuesByFile.size();
         int current = 0;
@@ -81,8 +103,9 @@ public final class HtmlPerFileExporter {
             current++;
             String fileName = e.getKey();
             List<Issue> issues = e.getValue();
+            String fullSource = (fullSources != null) ? fullSources.get(fileName) : null;
 
-            String html = formatHtmlFile(issues, issueSnippets, projectName, host, fileName);
+            String html = formatHtmlFile(issues, issueSnippets, projectName, host, fileName, fullSource);
             String entryName = makeEntryName(fileName, useTeams, mapping);
             Path filePath = targetDir.resolve(entryName);
 
@@ -121,8 +144,9 @@ public final class HtmlPerFileExporter {
     private static String makeEntryName(String component, boolean useTeams, TeamMapping mapping) {
         String cleanPath = component;
         if (cleanPath.contains(":")) cleanPath = cleanPath.substring(cleanPath.indexOf(':') + 1);
+        // Сохраняем кириллицу и другие буквы Unicode.
         String safePath = cleanPath.replaceAll("[\\\\/]", "_")
-                .replaceAll("[^A-Za-z0-9._-]", "_");
+                .replaceAll("[^\\p{L}\\p{N}._-]", "_");
         if (safePath.isEmpty()) safePath = "unknown";
         if (safePath.length() > 100) safePath = safePath.substring(safePath.length() - 100);
 
@@ -145,13 +169,21 @@ public final class HtmlPerFileExporter {
 
     private static String sanitize(String s) {
         if (s == null || s.isEmpty()) return "unknown";
-        String out = s.replaceAll("[^A-Za-z0-9._-]", "_");
+        // Сохраняем кириллицу: \p{L} — любая буква, \p{N} — цифра.
+        String out = s.replaceAll("[^\\p{L}\\p{N}._-]", "_");
         return out.isEmpty() ? "unknown" : out;
     }
 
     public static String formatHtmlFile(List<Issue> issues,
                                         Map<String, List<String>> issueSnippets,
                                         String projectName, String host, String fileName) {
+        return formatHtmlFile(issues, issueSnippets, projectName, host, fileName, null);
+    }
+
+    public static String formatHtmlFile(List<Issue> issues,
+                                        Map<String, List<String>> issueSnippets,
+                                        String projectName, String host, String fileName,
+                                        String fullSource) {
         String now = new SimpleDateFormat("dd.MM.yyyy HH:mm:ss").format(new Date());
         StringBuilder html = new StringBuilder(4096);
 
@@ -230,6 +262,16 @@ public final class HtmlPerFileExporter {
             }
             html.append("</div>\n");
         }
+
+        // Полный исходник файла в свёрнутом блоке (для отчёта 5)
+        if (fullSource != null && !fullSource.isEmpty()) {
+            html.append("<div class=\"issue\" style=\"background:#f4f5f7;\">\n");
+            html.append("<details>\n<summary>Показать полный исходный код файла</summary>\n<pre><code>");
+            html.append(escapeHtml(fullSource));
+            html.append("</code></pre>\n</details>\n");
+            html.append("</div>\n");
+        }
+
         html.append("</body>\n</html>\n");
         return html.toString();
     }

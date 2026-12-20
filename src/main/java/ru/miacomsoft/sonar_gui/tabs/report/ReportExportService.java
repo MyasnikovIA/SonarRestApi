@@ -112,7 +112,6 @@ public class ReportExportService {
             if (filter.outputFilePath != null && !filter.outputFilePath.isBlank()) {
                 outputPath = Path.of(filter.outputFilePath);
             }
-            // НОВОЕ: пробрасываем keysCsv в filter.selectedIssueKeys, чтобы отчёт учитывал ручной выбор issues
             if (keysCsv != null && !keysCsv.isEmpty()) {
                 filter.selectedIssueKeys = new LinkedHashSet<>(keysCsv);
             }
@@ -171,6 +170,9 @@ public class ReportExportService {
             listener.onDone(outPath, suggestedName(type, filter != null ? filter.project : ctx.getProject()));
         }
     }
+
+    // ============ MULTI-PROJECT SUMMARY (12) ============
+
     private Path exportMultiProjectSummary(List<String> projectKeys, Path outputFilePath,
                                            BaseFilter filter, List<String> failedProjects) throws Exception {
         String host = hostOf();
@@ -260,7 +262,6 @@ public class ReportExportService {
 
             if (cancelled) throw new InterruptedException("cancelled");
 
-            // Дедупликация по key + клиентские фильтры (как в отчёте 13)
             boolean restrictIssues = filter.selectedIssueKeys != null && !filter.selectedIssueKeys.isEmpty();
             Map<String, Issue> uniqueIssues = new LinkedHashMap<>();
             for (Issue it : rawIssues) {
@@ -601,7 +602,6 @@ public class ReportExportService {
 
         List<Issue> all = api.fetchAllByParts(statuses, f.severity, f.quality, apiProgress);
 
-        // Дедупликация по key + клиентская фильтрация (как в отчёте 13)
         Map<String, Issue> unique = new LinkedHashMap<>();
         for (Issue it : all) {
             if (cancelled) break;
@@ -750,7 +750,25 @@ public class ReportExportService {
             }
         }
 
-        log("[ReportExportService] Фрагменты кода загружены, начинаю запись HTML...");
+        // НОВОЕ: загрузка полных исходников файлов для отчётов 5 и 6
+        log("[ReportExportService] Загрузка полных исходников (" + byFile.size() + " файлов)...");
+        Map<String, String> fullSources = new HashMap<>();
+        int srcLoaded = 0;
+        for (String file : byFile.keySet()) {
+            if (cancelled) throw new InterruptedException("cancelled");
+            try {
+                String fs = api.fetchFullSource(project + ":" + file);
+                if (fs != null && !fs.isEmpty()) fullSources.put(file, fs);
+            } catch (Exception e) {
+                logErr("[ReportExportService] Не удалось получить исходник для " + file);
+            }
+            srcLoaded++;
+            if (listener != null && (srcLoaded % 10 == 0 || srcLoaded == byFile.size()))
+                listener.onProgress(srcLoaded, byFile.size(), "sources",
+                        String.format("Исходники: %d/%d", srcLoaded, byFile.size()));
+        }
+
+        log("[ReportExportService] Фрагменты кода и исходники загружены, начинаю запись HTML...");
         if (listener != null) listener.onProgress(total, total, "generating", "Сохранение HTML файлов…");
 
         if (targetDir != null) {
@@ -761,12 +779,14 @@ public class ReportExportService {
                         if (listener != null) listener.onProgress(cur, tot, "writing", msg);
                         if (cur % 50 == 0 || cur == tot)
                             log("[ReportExportService] Запись HTML: " + cur + "/" + tot);
-                    });
+                    },
+                    fullSources);
             return targetDir;
         } else {
             Path zip = Files.createTempFile("sonar_report_", ".zip");
             TeamMapping mapping = withTeams ? TeamMapping.load() : null;
-            HtmlPerFileExporter.writeZip(zip, byFile, snippets, project, host, withTeams, mapping);
+            HtmlPerFileExporter.writeZip(zip, byFile, snippets, project, host,
+                    withTeams, mapping, fullSources);
             log("[ReportExportService] ZIP создан: " + zip);
             return zip;
         }

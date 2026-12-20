@@ -113,7 +113,6 @@ public class TeamModuleMdExporter {
             String tagsStr = (it.tags == null || it.tags.isEmpty()) ? "нет" : String.join(", ", it.tags);
             String lastComment = getLastComment(it);
 
-            // НОВЫЕ ПОЛЯ
             String lastStatus = (it.lastStatus != null && !it.lastStatus.isBlank())
                     ? it.lastStatus : (it.status == null ? "" : it.status);
             String lastStatusDate = Issue.formatDate(it.lastStatusDate);
@@ -180,7 +179,8 @@ public class TeamModuleMdExporter {
 
     private static String strictSanitize(String s) {
         if (s == null || s.isEmpty()) return "unknown";
-        String out = s.replaceAll("[^A-Za-z0-9._-]", "_");
+        // Сохраняем кириллицу и любые буквы/цифры Unicode.
+        String out = s.replaceAll("[^\\p{L}\\p{N}._-]", "_");
         return out.isEmpty() ? "unknown" : out;
     }
 

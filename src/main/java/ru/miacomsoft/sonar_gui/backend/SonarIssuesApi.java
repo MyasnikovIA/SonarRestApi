@@ -397,16 +397,14 @@ public class SonarIssuesApi {
 
         List<String> batch = new ArrayList<>();
         int currentLen = 0;
-        // Безопасный лимит длины для параметра components (чтобы Nginx не выдал 414)
         int maxUrlLen = 1500;
 
         int totalFiles = files.size();
         for (int i = 0; i < totalFiles; i++) {
             String file = files.get(i);
-            int len = enc(file).length() + 1; // +1 за запятую
+            int len = enc(file).length() + 1;
 
             if (currentLen + len > maxUrlLen && !batch.isEmpty()) {
-                // Отправляем текущий пакет
                 out.addAll(processFileBatch(statuses, impactSeverity, quality, batch, grandFetched + out.size(), grandTotal, listener));
                 batch.clear();
                 currentLen = 0;
@@ -414,7 +412,6 @@ public class SonarIssuesApi {
             batch.add(file);
             currentLen += len;
 
-            // Обновляем прогресс
             if (i % 20 == 0 || i == totalFiles - 1) {
                 emitBatch(listener, i + 1, totalFiles,
                         String.format("Файлы %d/%d", i + 1, totalFiles));
@@ -442,7 +439,6 @@ public class SonarIssuesApi {
                     System.err.println("[SonarIssuesApi] 414 (URL слишком длинный) для файла: " + batch.get(0) + ". Пропускаем.");
                     return new ArrayList<>();
                 }
-                // Рекурсивно делим пакет пополам
                 int mid = batch.size() / 2;
                 List<Issue> res = new ArrayList<>();
                 res.addAll(processFileBatch(statuses, impactSeverity, quality, batch.subList(0, mid), grandFetched, grandTotal, listener));
@@ -451,7 +447,7 @@ public class SonarIssuesApi {
             }
 
             System.err.println("[SonarIssuesApi] Ошибка в пакете файлов: " + msg);
-            return new ArrayList<>(); // Пропускаем пакет при других ошибках (например, 403)
+            return new ArrayList<>();
         }
     }
 
@@ -669,10 +665,23 @@ public class SonarIssuesApi {
         }
     }
 
+    /**
+     * Возвращает сниппет для issue.
+     *
+     * ВАЖНО (с версии 1.0.0+): пустые сниппеты НЕ кешируются. Причина —
+     * временный 404 / сетевой сбой мог залипнуть в кеше навсегда и
+     * приводить к «пустым» фрагментам в последующих отчётах. Теперь при
+     * пустом результате запрос будет повторён при следующем обращении
+     * (в рамках того же экземпляра SonarIssuesApi повторные попытки для
+     * одного и того же файла отсекаются через failedComponents).
+     */
     public List<String> fetchSnippet(String issueKey) throws Exception {
         if (snippetCache.containsKey(issueKey)) return snippetCache.get(issueKey);
         Issue issue = fetchIssue(issueKey);
-        if (issue == null) { snippetCache.put(issueKey, Collections.emptyList()); return Collections.emptyList(); }
+        if (issue == null) {
+            // НЕ кешируем: 404 / сетевой сбой могут быть временными.
+            return Collections.emptyList();
+        }
 
         List<String> lines;
         if (issue.component == null || issue.component.isEmpty()) {
@@ -700,8 +709,12 @@ public class SonarIssuesApi {
                 lines = trySourcesLinesHead(issue, FILE_HEAD_LINES);
             }
         }
-        snippetCache.put(issueKey, lines);
-        return lines;
+
+        // НЕ кешируем пустые: иначе временный сбой «залипнет» до перезапуска JVM.
+        if (lines != null && !lines.isEmpty()) {
+            snippetCache.put(issueKey, lines);
+        }
+        return lines != null ? lines : Collections.emptyList();
     }
 
     private static int resolveEffectiveLine(Issue issue) {

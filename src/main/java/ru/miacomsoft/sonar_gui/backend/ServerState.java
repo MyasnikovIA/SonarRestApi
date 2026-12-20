@@ -14,6 +14,10 @@ import java.util.concurrent.ConcurrentHashMap;
  *   - отдаёт newApi(project) / newBulk();
  *   - умеет reload() / update(raw) / readRawFile();
  *   - НЕ содержит Snapshot-логики (GUI всегда запрашивает SonarQube напрямую).
+ *
+ * Кеши (ruleNameCache, snippetCache) живут на уровне процесса — они общие
+ * для всех SonarIssuesApi. Сбрасываются методом clearCache() при reload()
+ * и update(), а также вручную из диалога настроек.
  */
 public class ServerState {
 
@@ -84,6 +88,27 @@ public class ServerState {
         return new SonarBulkApi(getClient(), batchSize, delayMs);
     }
 
+    /**
+     * Сбрасывает оба кеша (ruleNameCache + snippetCache).
+     *
+     * Вызывается:
+     *   - из {@link #reload()} — «Перезагрузить сессию» в меню;
+     *   - из {@link #update(String)} — сохранение новой сессии;
+     *   - вручную из диалога настроек (кнопка «Сбросить кеш»).
+     *
+     * Нужен, чтобы после смены проекта / переанализа / правки файлов в SonarQube
+     * последующие отчёты строились на актуальных данных, а не на «залипших»
+     * сниппетах и именах правил.
+     */
+    public synchronized void clearCache() {
+        int snippets = snippetCache.size();
+        int rules    = ruleNameCache.size();
+        snippetCache.clear();
+        ruleNameCache.clear();
+        System.out.println("[ServerState] Кеш сброшен (сниппетов: " + snippets
+                + ", правил: " + rules + ")");
+    }
+
     public synchronized String readRawFile() throws IOException {
         if (sessionFile == null || !Files.exists(sessionFile)) return "";
         return Files.readString(sessionFile, StandardCharsets.UTF_8);
@@ -94,16 +119,21 @@ public class ServerState {
         Files.writeString(sessionFile, raw, StandardCharsets.UTF_8);
         this.session = sm;
         this.client = new SonarClient(sm);
+        // Новая сессия — старые кеши могут быть невалидны (другой хост/пользователь).
+        clearCache();
     }
 
     public synchronized void reload() throws IOException {
         if (sessionFile == null || !Files.exists(sessionFile)) {
             this.session = null;
             this.client = null;
+            clearCache();
             return;
         }
         SessionManager sm = new SessionManager(sessionFile);
         this.session = sm;
         this.client = new SonarClient(sm);
+        // Перезагрузка сессии — считаем это сигналом «начать с чистого листа».
+        clearCache();
     }
 }

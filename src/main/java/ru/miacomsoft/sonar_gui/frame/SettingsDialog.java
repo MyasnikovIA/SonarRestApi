@@ -107,6 +107,17 @@ public class SettingsDialog extends JDialog {
         JPanel footer = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 8));
         footer.setBackground(GuiStyle.BG2);
 
+        JButton clearCacheBtn = UiHelpers.secondaryButton("♻ Сбросить кеш");
+        clearCacheBtn.setToolTipText(
+                "Очистить кеш сниппетов и имён правил. " +
+                        "Полезно после переанализа проекта или правки файлов в SonarQube — " +
+                        "следующий отчёт будет построен на актуальных данных.");
+        clearCacheBtn.addActionListener(e -> {
+            ctx.state().clearCache();
+            UiHelpers.showToast(this, "Кеш SonarQube сброшен", false);
+        });
+        footer.add(clearCacheBtn);
+
         JButton saveBtn = UiHelpers.primaryButton("💾 Сохранить всё и применить");
         saveBtn.addActionListener(e -> saveAll());
         footer.add(saveBtn);
@@ -114,6 +125,8 @@ public class SettingsDialog extends JDialog {
         JButton cancelBtn = UiHelpers.secondaryButton("Отмена");
         cancelBtn.addActionListener(e -> dispose());
         footer.add(cancelBtn);
+
+        root.add(footer, BorderLayout.SOUTH);
 
         root.add(footer, BorderLayout.SOUTH);
 

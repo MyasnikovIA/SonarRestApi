@@ -7,11 +7,14 @@ import ru.miacomsoft.sonar_gui.tabs.report.ReportExportService;
 import ru.miacomsoft.sonar_gui.tabs.report.ReportExportType;
 
 import javax.swing.*;
+import javax.swing.filechooser.FileNameExtensionFilter;
 import java.awt.*;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.text.SimpleDateFormat;
+import java.util.Date;
 import java.util.List;
 import java.util.prefs.Preferences;
 
@@ -35,6 +38,7 @@ public class ReportExportDialog extends JDialog {
     private volatile ReportExportService service;
     private volatile boolean cancelled = false;
     private Path targetDirectory = null;
+    private Path targetFilePath = null;
     private SwingWorker<Void, Void> worker;
 
     private long startTimeMs;
@@ -120,28 +124,78 @@ public class ReportExportDialog extends JDialog {
                 type == ReportExportType.QUAL_TEAM_PROJECT_HTML;
     }
 
+    private String suggestedFileName() {
+        String project = ctx.getProject();
+        String safe = (project == null ? "report" : project)
+                .replaceAll("[^A-Za-z0-9._-]", "_");
+        if (safe.isEmpty()) safe = "report";
+        String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss").format(new Date());
+        return safe + "_" + stamp + "." + type.ext;
+    }
+
     private void startExport() {
-        if (isMultiFile() && targetDirectory == null) {
-            JFileChooser chooser = new JFileChooser();
-            chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
-            chooser.setDialogTitle("Выберите каталог для сохранения отчета");
+        if (isMultiFile()) {
+            if (targetDirectory == null) {
+                JFileChooser chooser = new JFileChooser();
+                chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
+                chooser.setDialogTitle("Выберите каталог для сохранения отчета");
 
-            String lastDir = PREFS.get(LAST_DIR_KEY, System.getProperty("user.home"));
-            File lastDirFile = new File(lastDir);
-            if (lastDirFile.exists() && lastDirFile.isDirectory()) {
-                chooser.setCurrentDirectory(lastDirFile);
-            }
+                String lastDir = PREFS.get(LAST_DIR_KEY, System.getProperty("user.home"));
+                File lastDirFile = new File(lastDir);
+                if (lastDirFile.exists() && lastDirFile.isDirectory()) {
+                    chooser.setCurrentDirectory(lastDirFile);
+                }
 
-            if (chooser.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) {
-                dispose();
-                return;
+                if (chooser.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) {
+                    dispose();
+                    return;
+                }
+                targetDirectory = chooser.getSelectedFile().toPath();
+                PREFS.put(LAST_DIR_KEY, targetDirectory.toAbsolutePath().toString());
             }
-            targetDirectory = chooser.getSelectedFile().toPath();
-            PREFS.put(LAST_DIR_KEY, targetDirectory.toAbsolutePath().toString());
+        } else {
+            // Single-file report: ask before start (unless already provided)
+            if (type == ReportExportType.MULTI_PROJECT_SUMMARY
+                    && filter != null
+                    && filter.outputFilePath != null
+                    && !filter.outputFilePath.isBlank()) {
+                targetFilePath = Path.of(filter.outputFilePath);
+            } else if (targetFilePath == null) {
+                JFileChooser chooser = new JFileChooser();
+                chooser.setDialogTitle("Куда сохранить отчёт?");
+                String ext = type.ext;
+                if (ext != null && !ext.isBlank()) {
+                    chooser.setFileFilter(new FileNameExtensionFilter(
+                            type.title + " (*." + ext + ")", ext));
+                }
+                String lastDir = PREFS.get(LAST_DIR_KEY, System.getProperty("user.home"));
+                File lastDirFile = new File(lastDir);
+                if (lastDirFile.exists() && lastDirFile.isDirectory()) {
+                    chooser.setCurrentDirectory(lastDirFile);
+                }
+                chooser.setSelectedFile(new File(chooser.getCurrentDirectory(), suggestedFileName()));
+
+                if (chooser.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) {
+                    dispose();
+                    return;
+                }
+                File sel = chooser.getSelectedFile();
+                String path = sel.getAbsolutePath();
+                if (ext != null && !ext.isBlank()
+                        && !path.toLowerCase().endsWith("." + ext.toLowerCase())) {
+                    path += "." + ext;
+                }
+                targetFilePath = Path.of(path);
+                if (sel.getParentFile() != null) {
+                    PREFS.put(LAST_DIR_KEY, sel.getParentFile().getAbsolutePath());
+                }
+            }
         }
 
         if (targetDirectory != null) {
             statusLbl.setText("Каталог: " + targetDirectory.getFileName());
+        } else if (targetFilePath != null) {
+            statusLbl.setText("Файл: " + targetFilePath.getFileName());
         }
 
         final Path finalTargetDir = targetDirectory;
@@ -204,28 +258,50 @@ public class ReportExportDialog extends JDialog {
 
         if (isDir) {
             statusLbl.setText("Готово. Отчет сохранен в каталог.");
-            UiHelpers.showToast(this, "Сохранено в: " + resultPath.toAbsolutePath()
-                    + " (за " + formatElapsed(elapsed) + ")", false);
+            String msg = "Отчет успешно построен!\nКаталог: " + resultPath.toAbsolutePath()
+                    + "\nЗатраченное время: " + formatElapsed(elapsed);
+            UiHelpers.showToast(this, "Отчет построен за " + formatElapsed(elapsed), false);
+            JOptionPane.showMessageDialog(this, msg, "Готово", JOptionPane.INFORMATION_MESSAGE);
             dispose();
             return;
         }
 
-        // НОВОЕ: MULTI_PROJECT_SUMMARY уже записан по пути, выбранному пользователем
-        // (в ReportFilterPanel/ReportPanel → filter.outputFilePath).
-        // Повторно спрашивать "куда сохранить?" НЕ НУЖНО.
+        // MULTI_PROJECT_SUMMARY уже записан по пути, выбранному пользователем
         if (type == ReportExportType.MULTI_PROJECT_SUMMARY
                 && filter != null
                 && filter.outputFilePath != null
                 && !filter.outputFilePath.isBlank()) {
             statusLbl.setText("Готово. Отчет сохранен.");
-            UiHelpers.showToast(this, "Сохранено: " + resultPath.toAbsolutePath()
-                    + " (за " + formatElapsed(elapsed) + ")", false);
+            String msg = "Отчет успешно построен!\nФайл: " + resultPath.toAbsolutePath()
+                    + "\nЗатраченное время: " + formatElapsed(elapsed);
+            UiHelpers.showToast(this, "Отчет построен за " + formatElapsed(elapsed), false);
+            JOptionPane.showMessageDialog(this, msg, "Готово", JOptionPane.INFORMATION_MESSAGE);
             dispose();
             return;
         }
 
-        statusLbl.setText("Готово. Выбор места сохранения…");
+        // Single-file: copy temp resultPath to chosen targetFilePath
+        if (targetFilePath != null) {
+            try {
+                Path parent = targetFilePath.toAbsolutePath().getParent();
+                if (parent != null) Files.createDirectories(parent);
+                Files.copy(resultPath, targetFilePath, StandardCopyOption.REPLACE_EXISTING);
+                Files.deleteIfExists(resultPath);
+                statusLbl.setText("Готово. Отчет сохранен.");
+                String msg = "Отчет успешно построен!\nФайл: " + targetFilePath.toAbsolutePath()
+                        + "\nЗатраченное время: " + formatElapsed(elapsed);
+                UiHelpers.showToast(this, "Отчет построен за " + formatElapsed(elapsed), false);
+                JOptionPane.showMessageDialog(this, msg, "Готово", JOptionPane.INFORMATION_MESSAGE);
+                dispose();
+                return;
+            } catch (Exception e) {
+                UiHelpers.showError(this, "Ошибка сохранения: " + e.getMessage());
+                return;
+            }
+        }
 
+        // Fallback: если по какой-то причине targetFilePath не задан
+        statusLbl.setText("Готово. Выбор места сохранения…");
         JFileChooser chooser = new JFileChooser();
         chooser.setDialogTitle("Куда сохранить отчёт?");
         chooser.setSelectedFile(new File(suggestedName));
@@ -236,12 +312,13 @@ public class ReportExportDialog extends JDialog {
             return;
         }
         Path target = chooser.getSelectedFile().toPath();
-
         try {
             Files.copy(resultPath, target, StandardCopyOption.REPLACE_EXISTING);
             Files.deleteIfExists(resultPath);
-            UiHelpers.showToast(this, "Сохранено: " + target.toAbsolutePath()
-                    + " (за " + formatElapsed(elapsed) + ")", false);
+            String msg = "Отчет успешно построен!\nФайл: " + target.toAbsolutePath()
+                    + "\nЗатраченное время: " + formatElapsed(elapsed);
+            UiHelpers.showToast(this, "Отчет построен за " + formatElapsed(elapsed), false);
+            JOptionPane.showMessageDialog(this, msg, "Готово", JOptionPane.INFORMATION_MESSAGE);
             dispose();
         } catch (Exception e) {
             UiHelpers.showError(this, "Ошибка сохранения: " + e.getMessage());

@@ -3,13 +3,22 @@ package ru.miacomsoft.sonar_gui.backend;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
+import java.util.TimeZone;
 
 /**
  * Модель issue SonarQube.
  * Копия ru.miacomsoft.sonar.Issue без каких-либо изменений
  * (все импорты локализованы в backend-пакете).
+ *
+ * ДОБАВЛЕНО:
+ *   - lastStatus      — последний статус (из changelog, fallback = status)
+ *   - lastStatusDate  — дата установки последнего статуса (ISO)
+ *   - lastTagsDate    — дата последнего изменения тегов (ISO)
+ *   - lastCommentDate — дата последнего комментария (ISO)
  */
 public class Issue {
 
@@ -63,6 +72,12 @@ public class Issue {
     public TextRange textRange;
 
     public List<String> snippet = new ArrayList<>();
+
+    // ==== НОВЫЕ ПОЛЯ ====
+    public String lastStatus      = "";
+    public String lastStatusDate  = "";
+    public String lastTagsDate    = "";
+    public String lastCommentDate = "";
 
     public static Issue from(JSONObject o, String projectKey) {
         Issue i = new Issue();
@@ -130,7 +145,100 @@ public class Issue {
         if (trans != null) {
             for (int t = 0; t < trans.length(); t++) i.transitions.add(trans.getString(t));
         }
+
+        // ==== РАСЧЁТ ДАТЫ ПОСЛЕДНЕГО КОММЕНТАРИЯ ====
+        i.lastCommentDate = computeLastCommentDate(i.comments);
+
+        // По умолчанию: последний статус = текущий
+        i.lastStatus = i.status != null ? i.status : "";
+        i.lastStatusDate = i.updateDate != null ? i.updateDate : "";
+        i.lastTagsDate   = i.updateDate != null ? i.updateDate : "";
+
         return i;
+    }
+
+    /**
+     * Применяет changelog к issue: вычисляет даты последнего изменения статуса
+     * и тегов, а также последний статус.
+     */
+    public void applyChangelog(JSONArray changelog) {
+        if (changelog == null) return;
+
+        String bestStatusDate = "";
+        String bestStatus     = "";
+        String bestTagsDate   = "";
+
+        for (int i = 0; i < changelog.length(); i++) {
+            JSONObject entry = changelog.optJSONObject(i);
+            if (entry == null) continue;
+            String date = entry.optString("creationDate", "");
+            JSONArray diffs = entry.optJSONArray("diffs");
+            if (diffs == null) continue;
+
+            for (int j = 0; j < diffs.length(); j++) {
+                JSONObject d = diffs.optJSONObject(j);
+                if (d == null) continue;
+                String key = d.optString("key", "");
+                String newVal = d.optString("newValue", "");
+
+                if ("status".equalsIgnoreCase(key) || "issueStatus".equalsIgnoreCase(key)) {
+                    if (date.compareTo(bestStatusDate) > 0) {
+                        bestStatusDate = date;
+                        if (newVal != null && !newVal.isBlank()) {
+                            bestStatus = newVal;
+                        }
+                    }
+                } else if ("tags".equalsIgnoreCase(key)) {
+                    if (date.compareTo(bestTagsDate) > 0) {
+                        bestTagsDate = date;
+                    }
+                }
+            }
+        }
+
+        if (!bestStatusDate.isEmpty()) {
+            this.lastStatusDate = bestStatusDate;
+            if (!bestStatus.isEmpty()) this.lastStatus = bestStatus;
+        }
+        if (!bestTagsDate.isEmpty()) {
+            this.lastTagsDate = bestTagsDate;
+        }
+    }
+
+    private static String computeLastCommentDate(List<Comment> comments) {
+        if (comments == null || comments.isEmpty()) return "";
+        String max = "";
+        for (Comment c : comments) {
+            if (c.createdAt != null && c.createdAt.compareTo(max) > 0) {
+                max = c.createdAt;
+            }
+        }
+        return max;
+    }
+
+    /**
+     * Форматирует ISO-дату в "dd.MM.yyyy HH:mm:ss".
+     * Если строка пустая/невалидная — возвращает её как есть (или "").
+     */
+    public static String formatDate(String iso) {
+        if (iso == null || iso.isBlank()) return "";
+        try {
+            SimpleDateFormat in = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ");
+            SimpleDateFormat out = new SimpleDateFormat("dd.MM.yyyy HH:mm:ss");
+            out.setTimeZone(TimeZone.getDefault());
+            Date d = in.parse(iso);
+            return d != null ? out.format(d) : iso;
+        } catch (Exception e) {
+            try {
+                SimpleDateFormat in2 = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ");
+                SimpleDateFormat out = new SimpleDateFormat("dd.MM.yyyy HH:mm:ss");
+                out.setTimeZone(TimeZone.getDefault());
+                Date d = in2.parse(iso);
+                return d != null ? out.format(d) : iso;
+            } catch (Exception e2) {
+                return iso;
+            }
+        }
     }
 
     public boolean matches(String sev, String qual) {
@@ -172,6 +280,12 @@ public class Issue {
         o.put("flowsCount", flowsCount);
         o.put("tags", new JSONArray(tags));
         o.put("transitions", new JSONArray(transitions));
+
+        // ==== НОВЫЕ ПОЛЯ В JSON ====
+        o.put("lastStatus", lastStatus != null ? lastStatus : "");
+        o.put("lastStatusDate", lastStatusDate != null ? lastStatusDate : "");
+        o.put("lastTagsDate", lastTagsDate != null ? lastTagsDate : "");
+        o.put("lastCommentDate", lastCommentDate != null ? lastCommentDate : "");
 
         JSONArray commentsArr = new JSONArray();
         for (Comment cm : comments) {

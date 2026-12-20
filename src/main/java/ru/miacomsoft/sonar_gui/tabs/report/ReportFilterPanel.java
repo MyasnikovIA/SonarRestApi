@@ -87,15 +87,16 @@ public class ReportFilterPanel extends JPanel implements Reloadable {
 
         sevDropdown = new MultiSelectDropdown("Критичность (SEV)", this::noop);
         sevDropdown.setItems(Arrays.asList("BLOCKER", "HIGH", "MEDIUM", "LOW", "INFO", "ALL"));
-        // ИЗМЕНЕНО: по умолчанию выбраны BLOCKER и HIGH (согласно ТЗ)
-        sevDropdown.setSelected("BLOCKER", "HIGH");
+        // Внутренние контролы вкладки по умолчанию — ALL.
+        sevDropdown.setSelected("ALL");
         sevDropdown.setPreferredSize(new Dimension(180, 26));
         row2.add(sevDropdown);
 
         qualDropdown = new MultiSelectDropdown("Качество (QUAL)", this::noop);
         qualDropdown.setItems(Arrays.asList("SECURITY", "RELIABILITY", "MAINTAINABILITY",
                 "SECURITY_HOTSPOT", "ALL"));
-        qualDropdown.setSelected(ctx.getQuality() != null ? ctx.getQuality() : "ALL");
+        // Первичная фильтрация вкладки — статическая ALL; контрол тоже по умолчанию ALL.
+        qualDropdown.setSelected("ALL");
         qualDropdown.setPreferredSize(new Dimension(180, 26));
         row2.add(qualDropdown);
 
@@ -151,10 +152,6 @@ public class ReportFilterPanel extends JPanel implements Reloadable {
                 try {
                     List<String> tags = get();
 
-                    // ИЗМЕНЕНО: формируем список тегов с фиксированным порядком:
-                    // 1) not-require-fix
-                    // 2) __NO_TAGS__
-                    // 3) остальные теги
                     List<String> orderedTags = new ArrayList<>(tags);
                     orderedTags.remove(NOT_REQUIRE_FIX);
                     orderedTags.remove(NO_TAGS_KEY);
@@ -163,7 +160,6 @@ public class ReportFilterPanel extends JPanel implements Reloadable {
 
                     tagsDropdown.setItems(orderedTags);
 
-                    // Тот же порядок для фильтра "Исключить"
                     List<String> excludedItems = new ArrayList<>(tags);
                     excludedItems.remove(NOT_REQUIRE_FIX);
                     excludedItems.remove(NO_TAGS_KEY);
@@ -392,8 +388,24 @@ public class ReportFilterPanel extends JPanel implements Reloadable {
     private ReportExportService.BaseFilter buildBaseFilter() {
         ReportExportService.BaseFilter filter = new ReportExportService.BaseFilter();
         filter.project        = ctx.getProject();
-        filter.severity       = sevDropdown.getSelectedCsv();
-        filter.quality        = qualDropdown.getSelectedCsv();
+
+        // ПЕРВИЧНАЯ ФИЛЬТРАЦИЯ — СТАТИЧЕСКАЯ ALL.
+        // Дополнительно применяются значения внутренних контролов вкладки.
+        String sevFromCombo  = sevDropdown.getSelectedCsv();
+        String qualFromCombo = qualDropdown.getSelectedCsv();
+
+        filter.severity = "ALL";
+        filter.quality  = "ALL";
+
+        // Если пользователь выбрал конкретные значения внутри вкладки —
+        // они добавляются к первичной фильтрации (перекрывают ALL).
+        if (sevFromCombo != null && !sevFromCombo.equalsIgnoreCase("ALL")) {
+            filter.severity = sevFromCombo;
+        }
+        if (qualFromCombo != null && !qualFromCombo.equalsIgnoreCase("ALL")) {
+            filter.quality = qualFromCombo;
+        }
+
         filter.hideProcessed  = hideProcessedCheckbox.isSelected();
         filter.tags           = tagsDropdown.getSelected();
         filter.excludedTags   = excludedTagsDropdown.getSelected();

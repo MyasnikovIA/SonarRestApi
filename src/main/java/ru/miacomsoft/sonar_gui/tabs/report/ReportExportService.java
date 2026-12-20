@@ -47,8 +47,6 @@ public class ReportExportService {
     }
 
     private static final String NO_TAGS_MARKER = "__NO_TAGS__";
-    private static final int PAGE_SIZE = 3000;
-    private static final int SONAR_HARD_LIMIT = 10000;
 
     private final GuiContext ctx;
     private final ProgressListener listener;
@@ -173,16 +171,12 @@ public class ReportExportService {
             listener.onDone(outPath, suggestedName(type, filter != null ? filter.project : ctx.getProject()));
         }
     }
-
-    // ============ MULTI-PROJECT SUMMARY (12) ============
-
     private Path exportMultiProjectSummary(List<String> projectKeys, Path outputFilePath,
                                            BaseFilter filter, List<String> failedProjects) throws Exception {
         String host = hostOf();
         String[] qualities = {"SECURITY", "RELIABILITY", "MAINTAINABILITY", "SECURITY_HOTSPOT"};
         String[] severities = {"BLOCKER", "HIGH", "MEDIUM", "LOW", "INFO"};
 
-        // НОВОЕ: инициализация Jira один раз для всего отчёта (если пользователь поставил галку)
         JiraContext jiraCtx = filter.createJiraTasks ? initJiraContext() : null;
         ProductMapping pm = filter.createJiraTasks ? ProductMapping.load() : null;
 
@@ -266,7 +260,7 @@ public class ReportExportService {
 
             if (cancelled) throw new InterruptedException("cancelled");
 
-            // НОВОЕ: фильтр по выбранным вручную issues (если задан filter.selectedIssueKeys)
+            // Дедупликация по key + клиентские фильтры (как в отчёте 13)
             boolean restrictIssues = filter.selectedIssueKeys != null && !filter.selectedIssueKeys.isEmpty();
             Map<String, Issue> uniqueIssues = new LinkedHashMap<>();
             for (Issue it : rawIssues) {
@@ -275,7 +269,6 @@ public class ReportExportService {
                 uniqueIssues.put(it.key, it);
             }
 
-            // Если ограничение по выбранным issues активно и ни одна issue этого проекта не попала — пропускаем
             if (restrictIssues && uniqueIssues.isEmpty()) {
                 log("[ReportExportService] Проект " + project + " пропущен — нет issues из ручного выбора");
                 continue;
@@ -303,7 +296,6 @@ public class ReportExportService {
                 }
             }
 
-            // team owner из product_mapping.csv (для задач Jira)
             String teamOwner = resolveTeamOwner(pm, project);
 
             String projectUrl = "https://" + host + "/dashboard?id=" + urlEnc(project);
@@ -341,7 +333,6 @@ public class ReportExportService {
                             html.append("  </div>\n");
                             html.append("</div>\n");
 
-                            // НОВОЕ: создание задачи Jira на каждую пару (проект, QUAL, SEV) с cnt > 0
                             if (jiraCtx != null) {
                                 try {
                                     if (listener != null) {
@@ -366,7 +357,6 @@ public class ReportExportService {
             html.append("</div>\n");
         }
 
-        // Итоговая сводка по недоступным проектам
         if (!failedProjects.isEmpty()) {
             html.append("<div class=\"error-block\">\n");
             html.append("<h2>⚠ Итого: проектов с ошибками — ").append(failedProjects.size()).append("</h2>\n");
@@ -377,7 +367,6 @@ public class ReportExportService {
             html.append("</ul>\n</div>\n");
         }
 
-        // НОВОЕ: сводка по Jira-задачам, если галка была включена
         if (jiraCtx != null) {
             html.append("<div class=\"project-block\" style=\"background:#deebff;\">\n");
             html.append("<h2 style=\"color:#0747a6;\">🎯 Создание задач Jira</h2>\n");
@@ -470,7 +459,6 @@ public class ReportExportService {
         desc.append("Команда: ").append(teamOwner).append("\n");
         fields.put("description", desc.toString());
 
-        // assignee = я
         try {
             JiraUserService userService = new JiraUserService(jiraCtx.client);
             JiraUserService.JiraUser me = userService.getMyself();
@@ -479,7 +467,6 @@ public class ReportExportService {
             }
         } catch (Exception ignored) {}
 
-        // Epic Link
         String epicKey = jcfg.getEpic(qual, sev);
         if (epicKey == null || epicKey.isBlank()) {
             epicKey = jcfg.defaultEpic();
@@ -513,9 +500,6 @@ public class ReportExportService {
         };
     }
 
-    /**
-     * Перевод «сырых» HTTP-ошибок в человекочитаемый текст.
-     */
     private static String humanizeError(String msg) {
         if (msg == null || msg.isBlank()) return "Неизвестная ошибка";
         String m = msg;
@@ -557,7 +541,7 @@ public class ReportExportService {
         return targetDir;
     }
 
-    // ============ ОСТАЛЬНЫЕ МЕТОДЫ (без изменений) ============
+    // ============ ОСТАЛЬНЫЕ МЕТОДЫ ============
 
     private List<Issue> loadByKeys(String project, List<String> keys) throws Exception {
         SonarIssuesApi api = ctx.state().newApi(project);
@@ -594,79 +578,41 @@ public class ReportExportService {
         return out;
     }
 
+    /**
+     * Унифицированная загрузка issues по фильтрам.
+     *
+     * Всегда используется fetchAllByParts (без передачи rules/tags/notTags в SonarQube).
+     * После загрузки — дедупликация по Issue.key и клиентская фильтрация passesClientFilters.
+     * Это полностью соответствует поведению отчёта 13 (QualProjectHtmlExporter) и
+     * отчёта 12 (Multi-Project Summary).
+     */
     private List<Issue> collectByFilters(BaseFilter f) throws Exception {
         SonarIssuesApi api = ctx.state().newApi(f.project);
 
         String statuses = resolveStatuses(f);
-        String rulesCsv = f.rules.isEmpty() ? null : String.join(",", f.rules);
 
-        boolean hasNoTagsMarker   = f.tags.contains(NO_TAGS_MARKER);
-        boolean hasNoTagsExcluded = f.excludedTags.contains(NO_TAGS_MARKER);
+        if (listener != null) listener.onProgress(0, 0, "fetching", "Загрузка issues по фильтрам…");
+        log("[ReportExportService] Загрузка issues по фильтрам (унифицированный режим, как в отчёте 13)…");
 
-        String tagsCsv    = (hasNoTagsMarker   || f.tags.isEmpty()) ? null : String.join(",", f.tags);
-        String notTagsCsv = (hasNoTagsExcluded || f.excludedTags.isEmpty()) ? null : String.join(",", f.excludedTags);
-
-        if (listener != null) listener.onProgress(0, 0, "fetching", "Подсчёт количества issues по фильтрам…");
-        log("[ReportExportService] Запрос общего количества issues...");
-
-        int serverTotal = -1;
-        try {
-            org.json.JSONObject count = api.fetchPageRaw(
-                    statuses, f.severity, f.quality, rulesCsv, tagsCsv, notTagsCsv, 1, 1);
-            serverTotal = count.optInt("total", -1);
-            log("[ReportExportService] Сервер вернул total=" + serverTotal);
-        } catch (Exception e) {
-            logErr("[ReportExportService] Не удалось подсчитать total: " + e.getMessage());
+        SonarIssuesApi.FetchProgressListener apiProgress = null;
+        if (listener != null) {
+            apiProgress = (cur, tot, msg) -> listener.onProgress(cur, tot, "fetching", msg);
         }
 
-        List<Issue> result = new ArrayList<>();
+        List<Issue> all = api.fetchAllByParts(statuses, f.severity, f.quality, apiProgress);
 
-        if (serverTotal > SONAR_HARD_LIMIT) {
-            log("[ReportExportService] total=" + serverTotal
-                    + " > " + SONAR_HARD_LIMIT + " — разбиение по файлам...");
-            SonarIssuesApi.FetchProgressListener apiProgress = null;
-            if (listener != null) {
-                apiProgress = (cur, tot, msg) -> listener.onProgress(cur, tot, "fetching", msg);
-            }
-            List<Issue> all = api.fetchAllByParts(statuses, f.severity, f.quality, apiProgress);
-            for (Issue it : all) {
-                if (cancelled) break;
-                if (passesClientFilters(it, f)) result.add(it);
-            }
-        } else {
-            log("[ReportExportService] Постраничная загрузка по "
-                    + PAGE_SIZE + " (total=" + serverTotal + ")…");
-            int page = 1;
-            while (true) {
-                if (cancelled) return result;
-
-                org.json.JSONObject raw = api.fetchPageRaw(
-                        statuses, f.severity, f.quality, rulesCsv, tagsCsv, notTagsCsv,
-                        page, PAGE_SIZE);
-                org.json.JSONArray arr = raw.optJSONArray("issues");
-                if (arr == null || arr.isEmpty()) break;
-
-                int batchSize = arr.length();
-                for (int i = 0; i < batchSize; i++) {
-                    Issue issue = Issue.from(arr.getJSONObject(i), f.project);
-                    if (passesClientFilters(issue, f)) result.add(issue);
-                }
-
-                log("[ReportExportService] Страница " + page + " загружена (" + result.size() + " issues)");
-
-                if (listener != null) {
-                    int displayTotal = serverTotal >= 0 ? serverTotal : result.size();
-                    listener.onProgress(result.size(), displayTotal, "fetching",
-                            String.format("Загружено %d из %d (страница %d)",
-                                    result.size(), displayTotal, page));
-                }
-
-                if (batchSize < PAGE_SIZE) break;
-                page++;
-            }
+        // Дедупликация по key + клиентская фильтрация (как в отчёте 13)
+        Map<String, Issue> unique = new LinkedHashMap<>();
+        for (Issue it : all) {
+            if (cancelled) break;
+            if (!passesClientFilters(it, f)) continue;
+            unique.put(it.key, it);
         }
 
-        log("[ReportExportService] Отобрано " + result.size() + " issues после клиентских фильтров.");
+        List<Issue> result = new ArrayList<>(unique.values());
+
+        log("[ReportExportService] Отобрано " + result.size()
+                + " issues после дедупликации и клиентских фильтров.");
         if (listener != null) {
             listener.onProgress(result.size(), result.size(), "filtered",
                     String.format("Отобрано %d issues", result.size()));

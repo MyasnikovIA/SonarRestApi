@@ -23,7 +23,6 @@ public class QualTeamHtmlExporter {
         void onProgress(int current, int total, String message);
     }
 
-    // Сопоставление Quality с именами каталогов на русском
     private static String mapQualityToDir(String qual) {
         if (qual == null) return "Прочее";
         return switch (qual.toUpperCase()) {
@@ -35,7 +34,6 @@ public class QualTeamHtmlExporter {
         };
     }
 
-    // Вспомогательный метод для определения "худшего" impact'а для файла
     private static Issue.Impact getHighestImpact(List<Issue> issues) {
         if (issues == null || issues.isEmpty()) return null;
 
@@ -52,7 +50,6 @@ public class QualTeamHtmlExporter {
                     }
                 }
             } else if (it.severity != null) {
-                // Fallback для старых версий SonarQube
                 int score = getSeverityScore(it.severity) * 10;
                 if (score > maxScore) {
                     maxScore = score;
@@ -96,7 +93,6 @@ public class QualTeamHtmlExporter {
 
         Files.createDirectories(rootDir);
 
-        // Группируем все замечания по файлам (TreeMap для стабильной сортировки)
         Map<String, List<Issue>> issuesByFile = issues.stream()
                 .collect(Collectors.groupingBy(
                         it -> it.component != null ? it.component : "(unknown)",
@@ -107,7 +103,6 @@ public class QualTeamHtmlExporter {
         int total = issuesByFile.size();
         AtomicInteger current = new AtomicInteger(0);
 
-        // Создаем пул из 4 потоков
         int threads = 4;
         ExecutorService executor = Executors.newFixedThreadPool(threads);
         List<Future<?>> futures = new ArrayList<>();
@@ -124,12 +119,12 @@ public class QualTeamHtmlExporter {
                 if (isCancelled.getAsBoolean()) return;
 
                 try {
-                    // 1. Определяем самый критичный impact для этого файла
                     Issue.Impact bestImpact = getHighestImpact(fileIssues);
-                    String qual = (bestImpact != null && bestImpact.softwareQuality != null) ? bestImpact.softwareQuality : "MAINTAINABILITY";
-                    String sev = (bestImpact != null && bestImpact.severity != null) ? bestImpact.severity : "INFO";
+                    String qual = (bestImpact != null && bestImpact.softwareQuality != null)
+                            ? bestImpact.softwareQuality : "MAINTAINABILITY";
+                    String sev = (bestImpact != null && bestImpact.severity != null)
+                            ? bestImpact.severity : "INFO";
 
-                    // 2. Формируем имена каталогов
                     String qualDir = sanitizePathPart(mapQualityToDir(qual));
                     String sevDir = sanitizePathPart(sev.toUpperCase());
 
@@ -140,7 +135,6 @@ public class QualTeamHtmlExporter {
                     String teamDir = sanitizePathPart(team);
                     String moduleDir = sanitizePathPart(module);
 
-                    // 3. Создаем путь: Каталог / QUAL / SEV / Владелец / Модуль
                     Path targetDir = rootDir
                             .resolve(qualDir)
                             .resolve(sevDir)
@@ -149,7 +143,6 @@ public class QualTeamHtmlExporter {
 
                     Files.createDirectories(targetDir);
 
-                    // 4. Загружаем исходники и сниппеты прямо в потоке (чтобы файлы появлялись сразу)
                     String fullSource = "";
                     try {
                         fullSource = api.fetchFullSource(projectName + ":" + file);
@@ -165,17 +158,14 @@ public class QualTeamHtmlExporter {
                         } catch (Exception ignored) {}
                     }
 
-                    // 5. Генерируем HTML
                     String html = formatHtmlFile(
                             fileIssues, snippets, projectName, host, file,
                             fullSource, team, module, qual, sev
                     );
 
-                    // 6. Сохраняем файл
                     String safeFileName = sanitizeFileName(file) + ".html";
                     Path targetFile = targetDir.resolve(safeFileName);
 
-                    // Ограничение длины пути для Windows (MAX_PATH = 260)
                     if (targetFile.toString().length() > 250) {
                         String hash = Integer.toHexString(file.hashCode());
                         safeFileName = hash + "_" + safeFileName;
@@ -199,7 +189,6 @@ public class QualTeamHtmlExporter {
         }
 
         executor.shutdown();
-        // Ожидаем завершения всех потоков (максимум 2 часа)
         executor.awaitTermination(2, TimeUnit.HOURS);
 
         if (isCancelled.getAsBoolean()) {
@@ -235,7 +224,6 @@ public class QualTeamHtmlExporter {
 
         html.append("<h1>Проект: ").append(escapeHtml(projectName)).append("</h1>\n");
 
-        // Блок мета-информации
         html.append("<table class=\"meta-table\">\n");
         html.append("  <tr><th>Файл</th><td>").append(escapeHtml(fileName)).append("</td></tr>\n");
         html.append("  <tr><th>Владелец (Отдел)</th><td>").append(escapeHtml(team)).append("</td></tr>\n");
@@ -258,11 +246,18 @@ public class QualTeamHtmlExporter {
                     ? "нет" : String.join(", ", it.tags);
             String lastComment = getLastComment(it);
 
+            // НОВЫЕ ПОЛЯ
+            String lastStatus = (it.lastStatus != null && !it.lastStatus.isBlank())
+                    ? it.lastStatus : (it.status == null ? "" : it.status);
+            String lastStatusDate = Issue.formatDate(it.lastStatusDate);
+            String lastCommentDate = Issue.formatDate(it.lastCommentDate);
+            String lastTagsDate = Issue.formatDate(it.lastTagsDate);
+
             html.append("<div class=\"issue\">\n");
             html.append("<p><strong>Идентификатор ошибки:</strong> ").append(escapeHtml(it.key));
             if (it.line > 0) html.append(" (Строка: ").append(it.line).append(")");
             html.append("</p>\n");
-            html.append("<p><strong>Ссылка:</strong> <a href=\"").append(escapeHtml(link))
+            html.append("<p><strong>Ссылка на ошибку:</strong> <a href=\"").append(escapeHtml(link))
                     .append("\" target=\"_blank\">").append(escapeHtml(link)).append("</a></p>\n");
             html.append("<p><strong>Ссылка на исходник:</strong> <a href=\"")
                     .append(escapeHtml(sourceLink)).append("\" target=\"_blank\">")
@@ -271,7 +266,21 @@ public class QualTeamHtmlExporter {
                     .append(escapeHtml(ruleName)).append("</p>\n");
             html.append("<p><strong>Теги:</strong> ").append(escapeHtml(tagsStr)).append("</p>\n");
             html.append("<p><strong>Сообщение:</strong> ").append(escapeHtml(it.message)).append("</p>\n");
-            html.append("<p><strong>Комментарий:</strong> ").append(escapeHtml(lastComment)).append("</p>\n");
+
+            html.append("<p><strong>Последний статус:</strong> ").append(escapeHtml(lastStatus));
+            if (!lastStatusDate.isEmpty())
+                html.append(" (").append(escapeHtml(lastStatusDate)).append(")");
+            html.append("</p>\n");
+
+            html.append("<p><strong>Дата последнего комментария:</strong> ")
+                    .append(escapeHtml(lastCommentDate.isEmpty() ? "нет" : lastCommentDate))
+                    .append("</p>\n");
+            html.append("<p><strong>Дата последнего изменения тегов:</strong> ")
+                    .append(escapeHtml(lastTagsDate.isEmpty() ? "нет" : lastTagsDate))
+                    .append("</p>\n");
+
+            html.append("<p><strong>Последний комментарий:</strong> ")
+                    .append(escapeHtml(lastComment)).append("</p>\n");
 
             List<String> snippet = (issueSnippets != null) ? issueSnippets.get(it.key) : null;
             if (snippet != null && !snippet.isEmpty()) {
@@ -332,7 +341,6 @@ public class QualTeamHtmlExporter {
 
     private static String sanitizePathPart(String s) {
         if (s == null || s.trim().isEmpty()) return "Без_названия";
-        // Заменяем недопустимые символы и убираем лишние пробелы
         return s.trim().replaceAll("[\\\\/:*?\"<>|]", "_").replaceAll("\\s+", "_");
     }
 

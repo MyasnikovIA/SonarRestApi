@@ -106,11 +106,18 @@ public class HtmlTeamPerFileExporter {
                     ? "нет" : String.join(", ", it.tags);
             String lastComment = getLastComment(it);
 
+            // НОВЫЕ ПОЛЯ
+            String lastStatus = (it.lastStatus != null && !it.lastStatus.isBlank())
+                    ? it.lastStatus : (it.status == null ? "" : it.status);
+            String lastStatusDate = Issue.formatDate(it.lastStatusDate);
+            String lastCommentDate = Issue.formatDate(it.lastCommentDate);
+            String lastTagsDate = Issue.formatDate(it.lastTagsDate);
+
             html.append("<div class=\"issue\">\n");
             html.append("<p><strong>Идентификатор ошибки:</strong> ").append(escapeHtml(it.key));
             if (it.line > 0) html.append(" (Строка: ").append(it.line).append(")");
             html.append("</p>\n");
-            html.append("<p><strong>Ссылка:</strong> <a href=\"").append(escapeHtml(link))
+            html.append("<p><strong>Ссылка на ошибку:</strong> <a href=\"").append(escapeHtml(link))
                     .append("\" target=\"_blank\">").append(escapeHtml(link)).append("</a></p>\n");
             html.append("<p><strong>Ссылка на исходник:</strong> <a href=\"")
                     .append(escapeHtml(sourceLink)).append("\" target=\"_blank\">")
@@ -119,7 +126,21 @@ public class HtmlTeamPerFileExporter {
                     .append(escapeHtml(ruleName)).append("</p>\n");
             html.append("<p><strong>Теги:</strong> ").append(escapeHtml(tagsStr)).append("</p>\n");
             html.append("<p><strong>Сообщение:</strong> ").append(escapeHtml(it.message)).append("</p>\n");
-            html.append("<p><strong>Комментарий:</strong> ").append(escapeHtml(lastComment)).append("</p>\n");
+
+            html.append("<p><strong>Последний статус:</strong> ").append(escapeHtml(lastStatus));
+            if (!lastStatusDate.isEmpty())
+                html.append(" (").append(escapeHtml(lastStatusDate)).append(")");
+            html.append("</p>\n");
+
+            html.append("<p><strong>Дата последнего комментария:</strong> ")
+                    .append(escapeHtml(lastCommentDate.isEmpty() ? "нет" : lastCommentDate))
+                    .append("</p>\n");
+            html.append("<p><strong>Дата последнего изменения тегов:</strong> ")
+                    .append(escapeHtml(lastTagsDate.isEmpty() ? "нет" : lastTagsDate))
+                    .append("</p>\n");
+
+            html.append("<p><strong>Последний комментарий:</strong> ")
+                    .append(escapeHtml(lastComment)).append("</p>\n");
 
             List<String> snippet = (issueSnippets != null) ? issueSnippets.get(it.key) : null;
             if (snippet != null && !snippet.isEmpty()) {
@@ -180,7 +201,6 @@ public class HtmlTeamPerFileExporter {
 
     private static String sanitizePathPart(String s) {
         if (s == null || s.trim().isEmpty()) return "Без_названия";
-        // Удаляем недопустимые символы для имен папок в Windows/Linux
         return s.trim().replaceAll("[\\\\/:*?\"<>|]", "_");
     }
 
@@ -191,7 +211,6 @@ public class HtmlTeamPerFileExporter {
         }
         path = path.replaceAll("[\\\\/]", "_");
         path = path.replaceAll("[^A-Za-z0-9._-]", "_");
-        // Ограничение длины, чтобы не словить ошибку MAX_PATH
         if (path.length() > 150) {
             path = path.substring(path.length() - 150);
         }

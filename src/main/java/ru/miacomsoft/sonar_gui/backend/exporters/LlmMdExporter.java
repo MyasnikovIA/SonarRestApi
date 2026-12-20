@@ -86,13 +86,22 @@ public class LlmMdExporter {
         sb.append("## Найденные ошибки:\n\n");
         for (Issue it : issues) {
             String lineStr = it.line > 0 ? " (Строка: " + it.line + ")" : "";
-            String sourceLink = "https://" + host + "/code?id=" + project + "&selected=" + project + ":" + it.component;
+            String issueLink = "https://" + host + "/project/issues?id=" + urlEnc(project)
+                    + "&open=" + urlEnc(it.key);
+            String sourceLink = "https://" + host + "/code?id=" + urlEnc(project)
+                    + "&selected=" + urlEnc(project + ":" + it.component);
             String tagsStr = (it.tags == null || it.tags.isEmpty()) ? "нет" : String.join(", ", it.tags);
             String lastComment = getLastComment(it);
 
+            // НОВЫЕ ПОЛЯ
+            String lastStatus = (it.lastStatus != null && !it.lastStatus.isBlank())
+                    ? it.lastStatus : (it.status == null ? "" : it.status);
+            String lastStatusDate = Issue.formatDate(it.lastStatusDate);
+            String lastCommentDate = Issue.formatDate(it.lastCommentDate);
+            String lastTagsDate = Issue.formatDate(it.lastTagsDate);
+
             sb.append("### Ошибка: ").append(it.key).append(lineStr).append("\n\n");
-            String link = "https://" + host + "/project/issues?id=" + urlEnc(project) + "&open=" + urlEnc(it.key);
-            sb.append("Ссылка на ошибку: ").append(link).append("\n\n");
+            sb.append("Ссылка на ошибку: ").append(issueLink).append("\n\n");
             sb.append("Ссылка на исходник: ").append(sourceLink).append("\n\n");
             sb.append("Правило: ").append(it.rule);
             if (it.ruleName != null && !it.ruleName.isEmpty())
@@ -100,6 +109,16 @@ public class LlmMdExporter {
             sb.append("\n\n");
             sb.append("Теги: ").append(tagsStr).append("\n\n");
             sb.append("Сообщение: ").append(it.message).append("\n\n");
+
+            sb.append("Последний статус: ").append(lastStatus);
+            if (!lastStatusDate.isEmpty()) sb.append(" (").append(lastStatusDate).append(")");
+            sb.append("\n\n");
+
+            sb.append("Дата последнего комментария: ")
+                    .append(lastCommentDate.isEmpty() ? "нет" : lastCommentDate).append("\n\n");
+            sb.append("Дата последнего изменения тегов: ")
+                    .append(lastTagsDate.isEmpty() ? "нет" : lastTagsDate).append("\n\n");
+
             sb.append("Последний комментарий: ").append(lastComment).append("\n\n");
         }
         if (fullSource != null && !fullSource.isEmpty()) {
@@ -116,7 +135,8 @@ public class LlmMdExporter {
         if (issue.comments == null || issue.comments.isEmpty()) return "нет";
         Issue.Comment latest = null;
         for (Issue.Comment c : issue.comments) {
-            if (latest == null || String.valueOf(c.createdAt).compareTo(String.valueOf(latest.createdAt)) > 0) {
+            if (latest == null || String.valueOf(c.createdAt)
+                    .compareTo(String.valueOf(latest.createdAt)) > 0) {
                 latest = c;
             }
         }

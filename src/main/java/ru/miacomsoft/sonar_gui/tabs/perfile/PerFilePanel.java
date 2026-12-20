@@ -30,6 +30,10 @@ public class PerFilePanel extends JPanel implements Reloadable {
     private final JCheckBox pageCheckbox;
     private final JCheckBox hideProcessedCheckbox;
 
+    // Перенесённые контролы sev/qual
+    private final JComboBox<String> sevCombo;
+    private final JComboBox<String> qualCombo;
+
     // Поля фильтрации
     private final JTextField ruleFilterField = UiHelpers.darkField("");
     private final JTextField msgFilterField = UiHelpers.darkField("");
@@ -110,6 +114,29 @@ public class PerFilePanel extends JPanel implements Reloadable {
         headerLabel.setForeground(GuiStyle.ACCENT);
         headerLabel.setFont(GuiStyle.FONT_TITLE);
         row1.add(headerLabel);
+
+        // --- Перенесённые контролы SEV и QUAL ---
+        row1.add(UiHelpers.dimLabel("sev:"));
+        sevCombo = UiHelpers.darkCombo(
+                new String[]{"ALL", "BLOCKER", "HIGH", "MEDIUM", "LOW", "INFO"},
+                ctx.getSeverity());
+        sevCombo.setPreferredSize(new Dimension(120, 26));
+        sevCombo.addActionListener(e -> {
+            Object v = sevCombo.getSelectedItem();
+            ctx.setSeverity(v == null ? "ALL" : v.toString());
+        });
+        row1.add(sevCombo);
+
+        row1.add(UiHelpers.dimLabel("qual:"));
+        qualCombo = UiHelpers.darkCombo(
+                new String[]{"ALL", "MAINTAINABILITY", "RELIABILITY", "SECURITY", "SECURITY_HOTSPOT"},
+                ctx.getQuality());
+        qualCombo.setPreferredSize(new Dimension(180, 26));
+        qualCombo.addActionListener(e -> {
+            Object v = qualCombo.getSelectedItem();
+            ctx.setQuality(v == null ? "ALL" : v.toString());
+        });
+        row1.add(qualCombo);
 
         topBar.add(row1);
         topBar.add(Box.createVerticalStrut(8));
@@ -397,10 +424,9 @@ public class PerFilePanel extends JPanel implements Reloadable {
         String r = ruleFilterField.getText().trim();
         String m = msgFilterField.getText().trim();
         String s = (String) statusFilterCombo.getSelectedItem();
-        boolean hideProc = hideProcessedCheckbox.isSelected(); // Получаем состояние галочки
+        boolean hideProc = hideProcessedCheckbox.isSelected();
 
         for (PerFileCard card : cards) {
-            // Передаем hideProc в карточку
             card.applyFilter(r, m, s, hideProc);
         }
 
@@ -428,7 +454,6 @@ public class PerFilePanel extends JPanel implements Reloadable {
             UiHelpers.showToast(this, "Нет данных для обработки", true);
             return;
         }
-        // Открываем новое окно массовой ИИ-обработки
         new PerFileMassAiDialog(ctx, sel, this::reload).setVisible(true);
     }
 

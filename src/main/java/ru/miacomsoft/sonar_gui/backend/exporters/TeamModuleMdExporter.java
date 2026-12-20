@@ -5,6 +5,7 @@ import ru.miacomsoft.sonar_gui.backend.SonarIssuesApi;
 import ru.miacomsoft.sonar_gui.backend.TeamMapping;
 
 import java.io.IOException;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -92,7 +93,6 @@ public class TeamModuleMdExporter {
         }
 
         String finalName = prefix + safeName + ".md";
-        // Ограничиваем длину, чтобы избежать ошибок файловой системы
         if (finalName.length() > 150) {
             finalName = finalName.substring(0, 146) + ".md";
         }
@@ -106,13 +106,25 @@ public class TeamModuleMdExporter {
         sb.append("Всего issues: ").append(issues.size()).append("\n\n");
 
         for (Issue it : issues) {
-            String sourceLink = "https://" + host + "/code?id=" + project + "&selected=" + project + ":" + it.component;
+            String issueLink = "https://" + host + "/project/issues?id=" + urlEnc(project)
+                    + "&open=" + urlEnc(it.key);
+            String sourceLink = "https://" + host + "/code?id=" + urlEnc(project)
+                    + "&selected=" + urlEnc(project + ":" + it.component);
             String tagsStr = (it.tags == null || it.tags.isEmpty()) ? "нет" : String.join(", ", it.tags);
             String lastComment = getLastComment(it);
+
+            // НОВЫЕ ПОЛЯ
+            String lastStatus = (it.lastStatus != null && !it.lastStatus.isBlank())
+                    ? it.lastStatus : (it.status == null ? "" : it.status);
+            String lastStatusDate = Issue.formatDate(it.lastStatusDate);
+            String lastCommentDate = Issue.formatDate(it.lastCommentDate);
+            String lastTagsDate = Issue.formatDate(it.lastTagsDate);
 
             sb.append("## ").append(it.key);
             if (it.line > 0) sb.append(" · L").append(it.line);
             sb.append("\n\n");
+            sb.append("- **Ссылка на ошибку:** ").append(issueLink).append("\n");
+            sb.append("- **Ссылка на исходник:** ").append(sourceLink).append("\n");
             sb.append("- **Правило:** ").append(it.rule);
             if (it.ruleName != null && !it.ruleName.isEmpty())
                 sb.append(" — ").append(it.ruleName);
@@ -121,9 +133,18 @@ public class TeamModuleMdExporter {
                     it.impactSeverity != null && !it.impactSeverity.isEmpty()
                             ? it.impactSeverity : it.severity).append("\n");
             sb.append("- **Status:** ").append(it.status).append("\n");
-            sb.append("- **Ссылка на исходник:** ").append(sourceLink).append("\n");
             sb.append("- **Теги:** ").append(tagsStr).append("\n");
             sb.append("- **Сообщение:** ").append(it.message).append("\n");
+
+            sb.append("- **Последний статус:** ").append(lastStatus);
+            if (!lastStatusDate.isEmpty()) sb.append(" (").append(lastStatusDate).append(")");
+            sb.append("\n");
+
+            sb.append("- **Дата последнего комментария:** ")
+                    .append(lastCommentDate.isEmpty() ? "нет" : lastCommentDate).append("\n");
+            sb.append("- **Дата последнего изменения тегов:** ")
+                    .append(lastTagsDate.isEmpty() ? "нет" : lastTagsDate).append("\n");
+
             sb.append("- **Последний комментарий:** ").append(lastComment).append("\n\n");
         }
 
@@ -137,7 +158,8 @@ public class TeamModuleMdExporter {
         if (issue.comments == null || issue.comments.isEmpty()) return "нет";
         Issue.Comment latest = null;
         for (Issue.Comment c : issue.comments) {
-            if (latest == null || String.valueOf(c.createdAt).compareTo(String.valueOf(latest.createdAt)) > 0) {
+            if (latest == null || String.valueOf(c.createdAt)
+                    .compareTo(String.valueOf(latest.createdAt)) > 0) {
                 latest = c;
             }
         }
@@ -156,10 +178,14 @@ public class TeamModuleMdExporter {
         return safe.isEmpty() ? "unknown" : safe;
     }
 
-    // Строгая очистка: только ASCII буквы, цифры, точка, дефис и подчеркивание
     private static String strictSanitize(String s) {
         if (s == null || s.isEmpty()) return "unknown";
         String out = s.replaceAll("[^A-Za-z0-9._-]", "_");
         return out.isEmpty() ? "unknown" : out;
+    }
+
+    private static String urlEnc(String s) {
+        try { return URLEncoder.encode(s == null ? "" : s, StandardCharsets.UTF_8); }
+        catch (Exception e) { return s == null ? "" : s; }
     }
 }

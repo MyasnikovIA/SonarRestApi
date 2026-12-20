@@ -6,6 +6,7 @@ import org.json.JSONObject;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -198,9 +199,9 @@ public class SonarIssuesApi {
         StringBuilder q = new StringBuilder();
         q.append("components=").append(enc(projectKey));
         q.append("&s=").append(enc("FILE_LINE"));
-        if (impactSeverity != null && !"ALL".equals(impactSeverity))
+        if (impactSeverity != null && !impactSeverity.isBlank() && !"ALL".equalsIgnoreCase(impactSeverity))
             q.append("&impactSeverities=").append(enc(impactSeverity));
-        if (quality != null && !"ALL".equals(quality))
+        if (quality != null && !quality.isBlank() && !"ALL".equalsIgnoreCase(quality))
             q.append("&impactSoftwareQualities=").append(enc(quality));
         if (rule != null && !rule.isEmpty()) q.append("&rules=").append(enc(rule));
         if (tags != null && !tags.isEmpty()) q.append("&tags=").append(enc(tags));
@@ -356,20 +357,41 @@ public class SonarIssuesApi {
                                        String quality, FetchProgressListener listener) throws Exception {
         List<Issue> out = new ArrayList<>();
         String[] sevs  = {"BLOCKER", "HIGH", "MEDIUM", "LOW", "INFO"};
-        String[] quals = {"MAINTAINABILITY", "RELIABILITY", "SECURITY"};
-        boolean sevAll  = (impactSeverity == null || "ALL".equalsIgnoreCase(impactSeverity));
-        boolean qualAll = (quality == null || "ALL".equalsIgnoreCase(quality));
+        String[] quals = {"MAINTAINABILITY", "RELIABILITY", "SECURITY", "SECURITY_HOTSPOT"};
+        boolean sevAll  = (impactSeverity == null || impactSeverity.isBlank()
+                || "ALL".equalsIgnoreCase(impactSeverity));
+        boolean qualAll = (quality == null || quality.isBlank()
+                || "ALL".equalsIgnoreCase(quality));
 
         if (!sevAll && !qualAll) {
             System.out.println("[SonarIssuesApi] Запуск загрузки по файлам (фильтры по sev/qual заданы жестко)");
             return fetchAllByFiles(statuses, impactSeverity, quality, 0, -1, listener);
         }
 
-        System.out.println("[SonarIssuesApi] Разбиение по категориям Severity/Quality...");
-        for (String s : sevs) {
-            if (!sevAll && !impactSeverity.equalsIgnoreCase(s)) continue;
-            for (String q : quals) {
-                if (!qualAll && !quality.equalsIgnoreCase(q)) continue;
+        Set<String> allowedSevs = new LinkedHashSet<>();
+        if (sevAll) {
+            allowedSevs.addAll(Arrays.asList(sevs));
+        } else {
+            for (String s : impactSeverity.split(",")) {
+                String t = s.trim().toUpperCase(Locale.ROOT);
+                if (!t.isEmpty()) allowedSevs.add(t);
+            }
+        }
+
+        Set<String> allowedQuals = new LinkedHashSet<>();
+        if (qualAll) {
+            allowedQuals.addAll(Arrays.asList(quals));
+        } else {
+            for (String q : quality.split(",")) {
+                String t = q.trim().toUpperCase(Locale.ROOT);
+                if (!t.isEmpty()) allowedQuals.add(t);
+            }
+        }
+
+        System.out.println("[SonarIssuesApi] Разбиение по категориям Severity/Quality (sev="
+                + allowedSevs + ", qual=" + allowedQuals + ")...");
+        for (String s : allowedSevs) {
+            for (String q : allowedQuals) {
                 try {
                     out.addAll(fetchAllByStatusesDirect(statuses, s, q, listener));
                 } catch (RuntimeException e) {
@@ -487,9 +509,9 @@ public class SonarIssuesApi {
             StringBuilder urlSb = new StringBuilder("/api/issues/search?");
             urlSb.append("components=").append(enc(components));
             urlSb.append("&s=").append(enc("FILE_LINE"));
-            if (impactSeverity != null && !"ALL".equalsIgnoreCase(impactSeverity))
+            if (impactSeverity != null && !impactSeverity.isBlank() && !"ALL".equalsIgnoreCase(impactSeverity))
                 urlSb.append("&impactSeverities=").append(enc(impactSeverity));
-            if (quality != null && !"ALL".equalsIgnoreCase(quality))
+            if (quality != null && !quality.isBlank() && !"ALL".equalsIgnoreCase(quality))
                 urlSb.append("&impactSoftwareQualities=").append(enc(quality));
             if (rulesCsv != null && !rulesCsv.isEmpty())
                 urlSb.append("&rules=").append(enc(rulesCsv));
@@ -604,13 +626,33 @@ public class SonarIssuesApi {
         return byFile;
     }
 
+    /**
+     * Загружает issue и обогащает его changelog-данными (lastStatus, lastStatusDate, lastTagsDate).
+     */
     public Issue fetchIssue(String issueKey) throws Exception {
         String url = "/api/issues/search?issues=" + enc(issueKey)
                 + "&additionalFields=" + enc("_all");
         JSONObject root = new JSONObject(client.get(url));
         JSONArray arr = root.getJSONArray("issues");
         if (arr.isEmpty()) return null;
-        return Issue.from(arr.getJSONObject(0), projectKey);
+        Issue issue = Issue.from(arr.getJSONObject(0), projectKey);
+        enrichWithChangelog(issue);
+        return issue;
+    }
+
+    /**
+     * Загружает changelog и применяет его к issue.
+     * Безопасно: при ошибке оставляет значения из Issue.from (updateDate).
+     */
+    public void enrichWithChangelog(Issue issue) {
+        if (issue == null || issue.key == null || issue.key.isEmpty()) return;
+        try {
+            JSONArray changelog = fetchChangelog(issue.key);
+            issue.applyChangelog(changelog);
+        } catch (Exception e) {
+            System.err.println("[SonarIssuesApi] Не удалось загрузить changelog для "
+                    + issue.key + ": " + e.getMessage());
+        }
     }
 
     public JSONArray fetchChangelog(String issueKey) throws Exception {
@@ -665,21 +707,10 @@ public class SonarIssuesApi {
         }
     }
 
-    /**
-     * Возвращает сниппет для issue.
-     *
-     * ВАЖНО (с версии 1.0.0+): пустые сниппеты НЕ кешируются. Причина —
-     * временный 404 / сетевой сбой мог залипнуть в кеше навсегда и
-     * приводить к «пустым» фрагментам в последующих отчётах. Теперь при
-     * пустом результате запрос будет повторён при следующем обращении
-     * (в рамках того же экземпляра SonarIssuesApi повторные попытки для
-     * одного и того же файла отсекаются через failedComponents).
-     */
     public List<String> fetchSnippet(String issueKey) throws Exception {
         if (snippetCache.containsKey(issueKey)) return snippetCache.get(issueKey);
         Issue issue = fetchIssue(issueKey);
         if (issue == null) {
-            // НЕ кешируем: 404 / сетевой сбой могут быть временными.
             return Collections.emptyList();
         }
 
@@ -710,7 +741,6 @@ public class SonarIssuesApi {
             }
         }
 
-        // НЕ кешируем пустые: иначе временный сбой «залипнет» до перезапуска JVM.
         if (lines != null && !lines.isEmpty()) {
             snippetCache.put(issueKey, lines);
         }

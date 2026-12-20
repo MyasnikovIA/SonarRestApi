@@ -21,7 +21,7 @@ import java.util.function.Consumer;
  *   - health проверяется через HealthService → SonarClient /api/system/ping;
  *   - список проектов грузится через ProjectsService → SonarClient /api/components/search.
  *
- * НОВОЕ: выпадающий список проектов поддерживает фильтрацию по мере ввода текста.
+ * Контролы sev/qual перенесены на вкладку «Отчет по файлам (Per-File)».
  */
 public class TopBar extends JPanel {
 
@@ -30,8 +30,6 @@ public class TopBar extends JPanel {
     private final ProjectsService projectsService;
 
     private final JComboBox<String> projectCombo;
-    private final JComboBox<String> sevCombo;
-    private final JComboBox<String> qualCombo;
     private final JLabel statusDot;
     private final JLabel statusText;
     private final JButton refreshBtn;
@@ -86,24 +84,9 @@ public class TopBar extends JPanel {
 
         add(left, BorderLayout.WEST);
 
-        JPanel center = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+        // Центр оставлен пустым — sev/qual перенесены на вкладку Per-File.
+        JPanel center = new JPanel();
         center.setOpaque(false);
-
-        center.add(UiHelpers.dimLabel("sev:"));
-        sevCombo = UiHelpers.darkCombo(
-                new String[]{"MEDIUM", "HIGH", "LOW", "INFO", "BLOCKER", "ALL"},
-                ctx.getSeverity());
-        sevCombo.setPreferredSize(new Dimension(120, 26));
-        center.add(sevCombo);
-
-        center.add(UiHelpers.dimLabel("qual:"));
-        qualCombo = UiHelpers.darkCombo(
-                new String[]{"MAINTAINABILITY", "RELIABILITY", "SECURITY",
-                        "SECURITY_HOTSPOT", "ALL"},
-                ctx.getQuality());
-        qualCombo.setPreferredSize(new Dimension(180, 26));
-        center.add(qualCombo);
-
         add(center, BorderLayout.CENTER);
 
         JPanel right = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
@@ -133,14 +116,6 @@ public class TopBar extends JPanel {
             Object v = projectCombo.getEditor().getItem();
             String s = v == null ? "" : v.toString().trim();
             ctx.setProject(s);
-        });
-        sevCombo.addActionListener(e -> {
-            Object v = sevCombo.getSelectedItem();
-            ctx.setSeverity(v == null ? "MEDIUM" : v.toString());
-        });
-        qualCombo.addActionListener(e -> {
-            Object v = qualCombo.getSelectedItem();
-            ctx.setQuality(v == null ? "MAINTAINABILITY" : v.toString());
         });
 
         // health

@@ -65,7 +65,6 @@ public class MultiSelectDropdown extends JPanel {
     public void setItems(List<String> items) {
         allItems.clear();
         allItems.addAll(items);
-        // удаляем из selected то, чего больше нет
         selected.retainAll(allItems);
         rebuildList();
         refreshButton();
@@ -73,8 +72,16 @@ public class MultiSelectDropdown extends JPanel {
 
     public void setSelected(String... items) {
         selected.clear();
+        boolean hasAll = false;
         for (String t : items) {
-            if (allItems.contains(t)) selected.add(t);
+            if ("ALL".equalsIgnoreCase(t)) hasAll = true;
+        }
+        if (hasAll) {
+            if (allItems.contains("ALL")) selected.add("ALL");
+        } else {
+            for (String t : items) {
+                if (allItems.contains(t)) selected.add(t);
+            }
         }
         rebuildList();
         refreshButton();
@@ -82,8 +89,16 @@ public class MultiSelectDropdown extends JPanel {
 
     public void setSelected(Set<String> items) {
         selected.clear();
+        boolean hasAll = false;
         for (String t : items) {
-            if (allItems.contains(t)) selected.add(t);
+            if ("ALL".equalsIgnoreCase(t)) hasAll = true;
+        }
+        if (hasAll) {
+            if (allItems.contains("ALL")) selected.add("ALL");
+        } else {
+            for (String t : items) {
+                if (allItems.contains(t)) selected.add(t);
+            }
         }
         rebuildList();
         refreshButton();
@@ -121,8 +136,18 @@ public class MultiSelectDropdown extends JPanel {
             cb.setFont(GuiStyle.FONT_BASE);
             cb.setSelected(selected.contains(item));
             cb.addActionListener(e -> {
-                if (cb.isSelected()) selected.add(item);
-                else selected.remove(item);
+                if (cb.isSelected()) {
+                    if ("ALL".equalsIgnoreCase(item)) {
+                        selected.clear();
+                        selected.add("ALL");
+                    } else {
+                        selected.remove("ALL");
+                        selected.add(item);
+                    }
+                } else {
+                    selected.remove(item);
+                }
+                rebuildList();
                 refreshButton();
                 fireChange();
             });
